@@ -358,6 +358,52 @@ def test_turn_without_user_text_only_emits_assistant():
     assert records[0]["content"].endswith(": 只有回复")
 
 
+def _user_content(deepmind, prompt, sender_id="", sender_name=""):
+    records = deepmind._turns_to_chat_records(
+        [
+            {
+                "timestamp": 1000.0,
+                "req": _Req(prompt),
+                "resp": "",
+                "sender_id": sender_id,
+                "sender_name": sender_name,
+            }
+        ]
+    )
+    return records[0]["content"]
+
+
+def test_plain_user_text_gets_sender_header():
+    """私聊这类只有正文的用户消息，按本轮发送者补段首，反思模型才知道是谁说的。"""
+    content = _user_content(_deepmind(), "这周都是校运会", sender_id="123456", sender_name="小明")
+
+    assert content.startswith("[群友: 小明 (ID: 123456)] (")
+    assert content.endswith("): 这周都是校运会")
+
+
+def test_sender_header_keeps_id_when_nickname_missing():
+    """平台没给昵称时仍写出用户 ID，不能退回无标识正文。"""
+    content = _user_content(_deepmind(), "在吗", sender_id="123456")
+
+    assert content.startswith("[群友 (ID: 123456)] (")
+    assert content.endswith("): 在吗")
+
+
+def test_existing_speaker_header_is_kept_as_is():
+    """天使之心给出的段首已带身份，原样透传，不叠第二层。"""
+    prompt = (
+        "[#12 群友: 小红 (ID: 654321)] (2026-11-28 18:16): 你好\n"
+        "[#13 群友: 小明 (ID: 123456)] (2026-11-28 18:17): 我也在"
+    )
+
+    assert _user_content(_deepmind(), prompt, sender_id="123456", sender_name="小明") == prompt
+
+
+def test_user_text_without_sender_id_is_unchanged():
+    """本轮没记下发送者时不编造身份。"""
+    assert _user_content(_deepmind(), "没有发送者") == "没有发送者"
+
+
 # ---------- 四、回复文本取法 ----------
 
 

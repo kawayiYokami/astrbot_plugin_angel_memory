@@ -39,6 +39,9 @@ from .utils.query_processor import get_query_processor
 # 框架识别图片失败时塞进内容块的原文，反思时靠它认出「有图但没识别出来」
 _IMAGE_CAPTION_FAILED = "[Image Captioning Failed]"
 
+# 用户文本开头已有发言人段首，例如天使之心的「[#12 群友: 小明 (ID: 123456)]」
+_SPEAKER_HEADER_RE = re.compile(r"^\[[^\n]*?\(ID: [^)\n]+\)\]")
+
 
 @dataclass
 class ReflectionInput:
@@ -1009,8 +1012,11 @@ class DeepMind:
         一份记录产出「用户 → 我」两条；助理那条加 1 毫秒，
         保证同一轮内先用户后回复，且不影响跨轮排序。
 
-        用户消息的 `[群友: …]` 前缀由上游 prompt 自带，这里原样透传；
-        助理回复没有上游前缀，这里补 `[助理: 名字] (时间):` 显式身份，
+        用户消息已带发言人段首时原样透传（天使之心接管的群聊，一批消息各有段首）；
+        没有段首时按本轮发送者补 `[群友: 昵称 (ID: 用户ID)] (时间):`。
+        私聊等未接管的会话只有正文，发送者身份在框架的 <system_reminder> 里，
+        而那一块不进反思，不补的话反思模型只能靠召回的旧记忆猜是谁在说话。
+        助理回复同样补 `[助理: 名字] (时间):` 显式身份，
         免得只能靠「没有群友前缀就是自己」反推。
         """
         records: list[dict[str, Any]] = []
@@ -1021,13 +1027,21 @@ class DeepMind:
             timestamp = float(turn.get("timestamp", 0.0) or 0.0)
             user_text = self._request_user_text(turn.get("req"))
             resp_text = str(turn.get("resp") or "").strip()
+            sender_id = str(turn.get("sender_id") or "").strip()
+            sender_name = str(turn.get("sender_name") or "").strip()
             if user_text:
+                if sender_id and not _SPEAKER_HEADER_RE.match(user_text):
+                    header = f"[群友: {sender_name} (ID: {sender_id})]" if sender_name else f"[群友 (ID: {sender_id})]"
+                    stamp = self._format_turn_time(timestamp)
+                    if stamp:
+                        header += f" ({stamp})"
+                    user_text = f"{header}: {user_text}"
                 records.append(
                     {
                         "role": "user",
                         "content": user_text,
-                        "sender_id": str(turn.get("sender_id") or "").strip(),
-                        "sender_name": str(turn.get("sender_name") or "").strip(),
+                        "sender_id": sender_id,
+                        "sender_name": sender_name,
                         "timestamp": timestamp,
                         "is_structured_toolcall": False,
                     }
