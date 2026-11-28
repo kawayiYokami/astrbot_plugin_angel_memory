@@ -39,9 +39,6 @@ from .utils.query_processor import get_query_processor
 # 框架识别图片失败时塞进内容块的原文，反思时靠它认出「有图但没识别出来」
 _IMAGE_CAPTION_FAILED = "[Image Captioning Failed]"
 
-# 用户文本开头已有发言人段首，例如天使之心的「[#12 群友: 小明 (ID: 123456)]」
-_SPEAKER_HEADER_RE = re.compile(r"^\[[^\n]*?\(ID: [^)\n]+\)\]")
-
 
 @dataclass
 class ReflectionInput:
@@ -1030,7 +1027,7 @@ class DeepMind:
             sender_id = str(turn.get("sender_id") or "").strip()
             sender_name = str(turn.get("sender_name") or "").strip()
             if user_text:
-                if sender_id and not _SPEAKER_HEADER_RE.match(user_text):
+                if sender_id and not SmallModelPromptBuilder.SPEAKER_HEADER_RE.match(user_text):
                     header = f"[群友: {sender_name} (ID: {sender_id})]" if sender_name else f"[群友 (ID: {sender_id})]"
                     stamp = self._format_turn_time(timestamp)
                     if stamp:

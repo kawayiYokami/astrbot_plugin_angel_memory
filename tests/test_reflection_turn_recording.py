@@ -404,6 +404,49 @@ def test_user_text_without_sender_id_is_unchanged():
     assert _user_content(_deepmind(), "没有发送者") == "没有发送者"
 
 
+def test_id_mention_in_body_is_not_taken_as_header():
+    """正文里偶然出现 `(ID: …)]` 不算段首，照样补上发送者。"""
+    prompt = "[注释] 示例 (ID: 654321)] 不是发送者段首"
+    content = _user_content(_deepmind(), prompt, sender_id="123456", sender_name="小明")
+
+    assert content.startswith("[群友: 小明 (ID: 123456)] (")
+    assert content.endswith("): [注释] 示例 (ID: 654321)] 不是发送者段首")
+
+
+def test_header_with_bracket_in_nickname_is_kept_as_is():
+    """昵称里带 `]` 的段首也认得出，不叠第二层。"""
+    prompt = "[#3 群友: [小]明 (ID: 654321)] (2026-11-28 18:16): 在"
+
+    assert _user_content(_deepmind(), prompt, sender_id="123456", sender_name="小明") == prompt
+
+
+def _formatted_text(prompt, sender_name):
+    deepmind = _deepmind()
+    records = deepmind._turns_to_chat_records(
+        [
+            {
+                "timestamp": 1000.0,
+                "req": _Req(prompt),
+                "resp": "",
+                "sender_id": "123456",
+                "sender_name": sender_name,
+            }
+        ]
+    )
+    text, _ = SmallModelPromptBuilder.format_chat_records(records)
+    return text
+
+
+def test_toolcall_keyword_in_nickname_keeps_message():
+    """关键词过滤只看正文，昵称恰好含关键词时消息不能被丢掉。"""
+    assert "今天好累" in _formatted_text("今天好累", sender_name="function酱")
+
+
+def test_toolcall_keyword_in_body_is_still_filtered():
+    """正文含关键词时，过滤行为保持不变。"""
+    assert "工具调用结果：" not in _formatted_text("工具调用结果：成功", sender_name="小明")
+
+
 # ---------- 四、回复文本取法 ----------
 
 
