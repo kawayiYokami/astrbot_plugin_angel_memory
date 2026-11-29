@@ -793,3 +793,34 @@ def test_memory_list_line_omits_stamp_when_created_at_missing():
 
     assert "id:1265468 - 没有时间" in user_prompt
     assert "1970-01-01" not in user_prompt
+
+
+# ---------- 五、来源判据 ----------
+
+
+def test_prompt_source_reads_explicit_marker():
+    """天使之心 2.5.2 起显式打的标记优先。"""
+    marked = _StubEvent(extras={"angelheart_prompt_rewritten": True})
+    assert plugin_main.AngelMemoryPlugin._event_prompt_source(marked) == "heart"
+
+    unmarked = _StubEvent(extras={"angelheart_prompt_rewritten": False})
+    assert plugin_main.AngelMemoryPlugin._event_prompt_source(unmarked) == "native"
+
+
+def test_marker_wins_over_legacy_context():
+    """有显式标记时，不再理会旧版那个旁路上下文。"""
+    event = _StubEvent(
+        extras={"angelheart_prompt_rewritten": False},
+        angelheart_context='{"chat_records": []}',
+    )
+
+    assert plugin_main.AngelMemoryPlugin._event_prompt_source(event) == "native"
+
+
+def test_prompt_source_falls_back_to_legacy_context():
+    """旧版天使之心没有标记，退回它挂的 angelheart_context。"""
+    legacy = _StubEvent(angelheart_context='{"chat_records": []}')
+    assert plugin_main.AngelMemoryPlugin._event_prompt_source(legacy) == "heart"
+
+    plain = _StubEvent()
+    assert plugin_main.AngelMemoryPlugin._event_prompt_source(plain) == "native"

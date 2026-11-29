@@ -361,9 +361,9 @@ class AngelMemoryPlugin(Star):
                     # 反思署名要用与天使之心同一套抬头，缺了 chat_id 与角色只能瞎猜
                     "chat_id": str(getattr(event, "unified_msg_origin", "") or ""),
                     "sender_role": self._event_sender_role(event),
-                    # 消息来源：native = 框架原生链路，heart = 天使之心重写过上下文。
+                    # 消息来源：native = 框架原生链路，heart = 天使之心重写过 prompt。
                     # 来源在记账时定死，反思只读这个标记，不再从正文形状推断。
-                    "source": "heart" if getattr(event, "angelheart_context", None) else "native",
+                    "source": self._event_prompt_source(event),
                     "timestamp": time.time(),
                 },
             )
@@ -398,6 +398,22 @@ class AngelMemoryPlugin(Star):
             sender_name = str(getattr(event, "sender_name", "") or "").strip()
 
         return sender_id, sender_name
+
+    @staticmethod
+    def _event_prompt_source(event: AstrMessageEvent) -> str:
+        """这一轮 prompt 的来源：``heart``（天使之心重写过）还是 ``native``。
+
+        首选天使之心 2.5.2 起显式打的 ``angelheart_prompt_rewritten`` 标记。
+        旧版本天使之心没有这个标记，退回它挂在事件上的 ``angelheart_context``
+        作为兼容判据——那是为别的目的挂的旁路上下文，只能算旧版兜底。
+        """
+        try:
+            written = event.get_extra("angelheart_prompt_rewritten")
+        except Exception:
+            written = None
+        if written is not None:
+            return "heart" if written else "native"
+        return "heart" if getattr(event, "angelheart_context", None) else "native"
 
     # 与天使之心 roles/front_desk.py 的 SENDER_ROLE_LABELS 保持一致
     SENDER_ROLE_LABELS: ClassVar[dict[str, str]] = {
