@@ -4,6 +4,7 @@
 负责构建用于小模型的记忆整理提示词。
 """
 
+import re
 from datetime import datetime, timedelta, timezone
 
 from ..session_memory import MemoryItem
@@ -15,6 +16,11 @@ class SmallModelPromptBuilder:
 
     # 记忆创建时间统一按 UTC+8 显示，与用户所在时区一致
     MEMORY_TIMEZONE = timezone(timedelta(hours=8))
+
+    # 发言人段首：天使之心的「[#12 群友: 小明 (ID: 123456)] (2026-11-28 18:16): 」，
+    # 反思补的段首也是同一格式。`(ID: …)]` 之后必须紧跟可选的时间和冒号，
+    # 正文里偶然出现的 `(ID: …)]` 不算段首；昵称里带 `]` 照样认得出。
+    SPEAKER_HEADER_RE = re.compile(r"^\[[^\n]*?\(ID: [^)\n]+\)\](?: \([^)\n]*\))?: ")
 
     @staticmethod
     def extract_text_from_content(content) -> str:
@@ -41,8 +47,8 @@ class SmallModelPromptBuilder:
         把对话记录按时间顺序拼成纯文本，并生成对话参与者清单。
 
         天使之心模式下 prompt 已带「[名字 (ID: 号)] (时间): 」前缀，
-        原生模式下 prompt 就是原文；两种都原样照搬，不再补署名行、缩进、
-        时间行，也不渲染引用。这里只做过滤、排序与参与者收集。
+        原生模式下 prompt 就是原文（反思摊平时会补上同样的前缀）；两种都原样照搬，
+        不再补署名行、缩进、时间行，也不渲染引用。这里只做过滤、排序与参与者收集。
 
         Args:
             chat_records: 对话记录列表
@@ -63,8 +69,10 @@ class SmallModelPromptBuilder:
 
             content = msg.get("content", "")
             if isinstance(content, str):
+                # 只查正文：段首里的昵称恰好含关键词时，不能把整条消息丢掉
+                body = SmallModelPromptBuilder.SPEAKER_HEADER_RE.sub("", content, count=1)
                 toolcall_keywords = ["调用", "tool_call", "function", "工具调用结果："]
-                if any(keyword in content for keyword in toolcall_keywords):
+                if any(keyword in body for keyword in toolcall_keywords):
                     continue
 
             usable.append(msg)

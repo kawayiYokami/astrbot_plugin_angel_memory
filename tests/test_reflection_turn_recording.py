@@ -88,7 +88,17 @@ def _deepmind(threshold=3):
     return deepmind
 
 
-def _turn_event(req=None, resp="", when=None, sender_id="", sender_name="", **kwargs):
+def _turn_event(
+    req=None,
+    resp="",
+    when=None,
+    sender_id="",
+    sender_name="",
+    chat_id="",
+    sender_role="",
+    source="native",
+    **kwargs,
+):
     return _StubEvent(
         extras={
             "angel_reflection_turn": {
@@ -96,6 +106,9 @@ def _turn_event(req=None, resp="", when=None, sender_id="", sender_name="", **kw
                 "resp": resp,
                 "sender_id": sender_id,
                 "sender_name": sender_name,
+                "chat_id": chat_id,
+                "sender_role": sender_role,
+                "source": source,
                 "timestamp": time.time() if when is None else when,
             }
         },
@@ -358,6 +371,197 @@ def test_turn_without_user_text_only_emits_assistant():
     assert records[0]["content"].endswith(": 只有回复")
 
 
+def _user_content(
+    deepmind,
+    prompt,
+    sender_id="",
+    sender_name="",
+    chat_id="aiocqhttp:GroupMessage:1000",
+    sender_role="",
+    source="native",
+):
+    records = deepmind._turns_to_chat_records(
+        [
+            {
+                "timestamp": 1000.0,
+                "req": _Req(prompt),
+                "resp": "",
+                "sender_id": sender_id,
+                "sender_name": sender_name,
+                "chat_id": chat_id,
+                "sender_role": sender_role,
+                "source": source,
+            }
+        ]
+    )
+    return records[0]["content"]
+
+
+def test_plain_user_text_gets_sender_header():
+    """只有正文的用户消息，按天使之心的抬头补发言人，反思模型才知道是谁说的。"""
+    content = _user_content(_deepmind(), "这周都是校运会", sender_id="123456", sender_name="小明")
+
+    assert content.startswith("[群友: 小明 (ID: 123456)] (")
+    assert content.endswith("): 这周都是校运会")
+
+
+def test_sender_header_keeps_id_when_nickname_missing():
+    """平台没给昵称时仍写出用户 ID，不能退回无标识正文。"""
+    content = _user_content(_deepmind(), "在吗", sender_id="123456")
+
+    assert content.startswith("[群友: (ID: 123456)] (")
+    assert content.endswith("): 在吗")
+
+
+def test_sender_fields_survive_the_recording_step():
+    """记账那一步要把来源与抬头材料带进来，否则反思阶段拿不到。
+
+    这条走的是真实入口：写 turn → _record_reflection_turn → 摊平，
+    不直接构造 turns，才能锁住「记账时丢字段」这种只在链路中间才暴露的问题。
+    """
+    deepmind = _deepmind(threshold=2)
+    _record(
+        deepmind,
+        "s1",
+        req=_Req("这周都是校运会"),
+        resp="",
+        when=1000.0,
+        sender_id="123456",
+        sender_name="小明",
+        chat_id="aiocqhttp:GroupMessage:1000",
+        sender_role="群友",
+        source="heart",
+    )
+
+    turn = deepmind._reflection_states["s1"]["turns"][0]
+    assert turn["chat_id"] == "aiocqhttp:GroupMessage:1000"
+    assert turn["sender_role"] == "群友"
+    assert turn["source"] == "heart"
+
+    # 来源是 heart，摊平时不该再补一层抬头
+    records = deepmind._turns_to_chat_records([turn])
+    assert records[0]["content"] == "这周都是校运会"
+
+
+def test_native_source_gets_header_through_the_recording_step():
+    """native 来源经过记账、摊平后，抬头按群聊格式补上。"""
+    deepmind = _deepmind(threshold=2)
+    _record(
+        deepmind,
+        "s1",
+        req=_Req("这周都是校运会"),
+        resp="",
+        when=1000.0,
+        sender_id="123456",
+        sender_name="小明",
+        chat_id="aiocqhttp:GroupMessage:1000",
+        sender_role="管理",
+        source="native",
+    )
+
+    records = deepmind._turns_to_chat_records(deepmind._reflection_states["s1"]["turns"])
+    assert records[0]["content"].startswith("[管理: 小明 (ID: 123456)] (")
+
+
+def test_private_chat_header_has_no_role_label():
+    """私聊没有群角色，抬头只留昵称与 ID，和天使之心私聊格式一致。"""
+    content = _user_content(
+        _deepmind(),
+        "在吗",
+        sender_id="123456",
+        sender_name="小明",
+        chat_id="aiocqhttp:FriendMessage:123456",
+    )
+
+    assert content.startswith("[小明 (ID: 123456)] (")
+    assert content.endswith("): 在吗")
+
+
+def test_header_uses_group_role_label():
+    """群主、管理要用各自的标签，不能一律写成群友。"""
+    content = _user_content(
+        _deepmind(), "公告", sender_id="1", sender_name="群主大人", sender_role="群主"
+    )
+
+    assert content.startswith("[群主: 群主大人 (ID: 1)] (")
+
+
+def test_heart_sourced_turn_is_not_given_second_header():
+    """来源是天使之心的轮次，prompt 已自带抬头，不能再补一层。"""
+    content = _user_content(
+        _deepmind(),
+        "这周都是校运会",
+        sender_id="123456",
+        sender_name="小明",
+        source="heart",
+    )
+
+    assert content == "这周都是校运会"
+
+
+def test_heart_source_prompt_is_kept_as_is():
+    """来源是天使之心时，整段 prompt 原样透传，不再逐条判断正文形状。"""
+    prompt = (
+        "[#12 群友: 小红 (ID: 654321)] (2026-11-28 18:16): 你好\n"
+        "[#13 群友: 小明 (ID: 123456)] (2026-11-28 18:17): 我也在"
+    )
+
+    assert (
+        _user_content(
+            _deepmind(), prompt, sender_id="123456", sender_name="小明", source="heart"
+        )
+        == prompt
+    )
+
+
+def test_user_text_without_sender_id_is_unchanged():
+    """本轮没记下发送者时不编造身份。"""
+    assert _user_content(_deepmind(), "没有发送者") == "没有发送者"
+
+
+def test_id_mention_in_body_is_not_taken_as_header():
+    """正文里偶然出现 `(ID: …)]` 不算段首，照样补上发送者。"""
+    prompt = "[注释] 示例 (ID: 654321)] 不是发送者段首"
+    content = _user_content(_deepmind(), prompt, sender_id="123456", sender_name="小明")
+
+    assert content.startswith("[群友: 小明 (ID: 123456)] (")
+    assert content.endswith("): [注释] 示例 (ID: 654321)] 不是发送者段首")
+
+
+def test_header_with_bracket_in_nickname_is_kept_as_is():
+    """昵称里带 `]` 的段首也认得出，不叠第二层。"""
+    prompt = "[#3 群友: [小]明 (ID: 654321)] (2026-11-28 18:16): 在"
+
+    assert _user_content(_deepmind(), prompt, sender_id="123456", sender_name="小明") == prompt
+
+
+def _formatted_text(prompt, sender_name):
+    deepmind = _deepmind()
+    records = deepmind._turns_to_chat_records(
+        [
+            {
+                "timestamp": 1000.0,
+                "req": _Req(prompt),
+                "resp": "",
+                "sender_id": "123456",
+                "sender_name": sender_name,
+            }
+        ]
+    )
+    text, _ = SmallModelPromptBuilder.format_chat_records(records)
+    return text
+
+
+def test_toolcall_keyword_in_nickname_keeps_message():
+    """关键词过滤只看正文，昵称恰好含关键词时消息不能被丢掉。"""
+    assert "今天好累" in _formatted_text("今天好累", sender_name="function酱")
+
+
+def test_toolcall_keyword_in_body_is_still_filtered():
+    """正文含关键词时，过滤行为保持不变。"""
+    assert "工具调用结果：" not in _formatted_text("工具调用结果：成功", sender_name="小明")
+
+
 # ---------- 四、回复文本取法 ----------
 
 
@@ -589,3 +793,34 @@ def test_memory_list_line_omits_stamp_when_created_at_missing():
 
     assert "id:1265468 - 没有时间" in user_prompt
     assert "1970-01-01" not in user_prompt
+
+
+# ---------- 五、来源判据 ----------
+
+
+def test_prompt_source_reads_explicit_marker():
+    """天使之心 2.5.2 起显式打的标记优先。"""
+    marked = _StubEvent(extras={"angelheart_prompt_rewritten": True})
+    assert plugin_main.AngelMemoryPlugin._event_prompt_source(marked) == "heart"
+
+    unmarked = _StubEvent(extras={"angelheart_prompt_rewritten": False})
+    assert plugin_main.AngelMemoryPlugin._event_prompt_source(unmarked) == "native"
+
+
+def test_marker_wins_over_legacy_context():
+    """有显式标记时，不再理会旧版那个旁路上下文。"""
+    event = _StubEvent(
+        extras={"angelheart_prompt_rewritten": False},
+        angelheart_context='{"chat_records": []}',
+    )
+
+    assert plugin_main.AngelMemoryPlugin._event_prompt_source(event) == "native"
+
+
+def test_prompt_source_falls_back_to_legacy_context():
+    """旧版天使之心没有标记，退回它挂的 angelheart_context。"""
+    legacy = _StubEvent(angelheart_context='{"chat_records": []}')
+    assert plugin_main.AngelMemoryPlugin._event_prompt_source(legacy) == "heart"
+
+    plain = _StubEvent()
+    assert plugin_main.AngelMemoryPlugin._event_prompt_source(plain) == "native"

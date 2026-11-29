@@ -1009,8 +1009,11 @@ class DeepMind:
         一份记录产出「用户 → 我」两条；助理那条加 1 毫秒，
         保证同一轮内先用户后回复，且不影响跨轮排序。
 
-        用户消息的 `[群友: …]` 前缀由上游 prompt 自带，这里原样透传；
-        助理回复没有上游前缀，这里补 `[助理: 名字] (时间):` 显式身份，
+        用户消息在天使之心没接管时，按同一套抬头格式补发言人：
+        群聊 ``[群友: 小白 (ID: 123)] (2026-11-29 10:30):``，私聊没有角色，
+        写成 ``[小白 (ID: 123)] (2026-11-29 10:30):``。
+        天使之心接管过的会话，prompt 每条已自带抬头，原样透传不再补。
+        助理回复同样补 ``[助理: 名字] (时间):`` 显式身份，
         免得只能靠「没有群友前缀就是自己」反推。
         """
         records: list[dict[str, Any]] = []
@@ -1021,13 +1024,30 @@ class DeepMind:
             timestamp = float(turn.get("timestamp", 0.0) or 0.0)
             user_text = self._request_user_text(turn.get("req"))
             resp_text = str(turn.get("resp") or "").strip()
+            sender_id = str(turn.get("sender_id") or "").strip()
+            sender_name = str(turn.get("sender_name") or "").strip()
             if user_text:
+                # 主判据是记账时定死的来源（heart / native），不推断正文形状；
+                # 段首正则只作兜底，防止别的来源已经写过抬头时重复补。
+                if (
+                    turn.get("source") != "heart"
+                    and sender_id
+                    and not SmallModelPromptBuilder.SPEAKER_HEADER_RE.match(user_text)
+                ):
+                    user_text = self._with_sender_header(
+                        user_text,
+                        chat_id=str(turn.get("chat_id") or ""),
+                        sender_name=sender_name,
+                        sender_id=sender_id,
+                        sender_role=str(turn.get("sender_role") or "").strip(),
+                        timestamp=timestamp,
+                    )
                 records.append(
                     {
                         "role": "user",
                         "content": user_text,
-                        "sender_id": str(turn.get("sender_id") or "").strip(),
-                        "sender_name": str(turn.get("sender_name") or "").strip(),
+                        "sender_id": sender_id,
+                        "sender_name": sender_name,
                         "timestamp": timestamp,
                         "is_structured_toolcall": False,
                     }
@@ -1053,6 +1073,32 @@ class DeepMind:
                     }
                 )
         return records
+
+    @staticmethod
+    def _with_sender_header(
+        text: str,
+        chat_id: str,
+        sender_name: str,
+        sender_id: str,
+        sender_role: str,
+        timestamp: float,
+    ) -> str:
+        """按天使之心的抬头格式给用户文本补发言人，返回「抬头: 正文」。
+
+        形状与天使之心 `core/utils/xml_formatter.py::_sender_header` 保持一致：
+        群聊是 ``[群友: 小白 (ID: 123)] (2026-11-29 10:30)``，角色位按群主/管理/群友填；
+        私聊没有角色，只有 ``[小白 (ID: 123)] (2026-11-29 10:30)``。
+
+        两边各存一份实现是有意的：angel_memory 允许不装天使之心单独运行，
+        不能 import 对方。改这里的格式时，那边也要一起改。
+        """
+        who = f"{sender_name} (ID: {sender_id})" if sender_name else f"(ID: {sender_id})"
+        is_group = ":GroupMessage:" in str(chat_id or "")
+        header = f"[{sender_role or '群友'}: {who}]" if is_group else f"[{who}]"
+        stamp = DeepMind._format_turn_time(timestamp)
+        if stamp:
+            header += f" ({stamp})"
+        return f"{header}: {text}"
 
     @staticmethod
     def _format_turn_time(timestamp: float) -> str:
@@ -1102,6 +1148,10 @@ class DeepMind:
             "resp": resp_text,
             "sender_id": str(turn.get("sender_id") or "").strip(),
             "sender_name": str(turn.get("sender_name") or "").strip(),
+            # 记账时标定的来源与抬头材料，反思阶段直接用，不再重新推断
+            "chat_id": str(turn.get("chat_id") or ""),
+            "sender_role": str(turn.get("sender_role") or "").strip(),
+            "source": str(turn.get("source") or "native"),
             "memories": self._turn_memories(reflection_input),
         }
         now = time.time()

@@ -9,6 +9,7 @@ AstrBot Angel Memory Plugin
 
 import asyncio
 import copy
+from typing import ClassVar
 
 from astrbot.api import logger
 from astrbot.api.event import AstrMessageEvent, filter
@@ -357,6 +358,12 @@ class AngelMemoryPlugin(Star):
                     "resp": resp_text,
                     "sender_id": sender_id,
                     "sender_name": sender_name,
+                    # 反思署名要用与天使之心同一套抬头，缺了 chat_id 与角色只能瞎猜
+                    "chat_id": str(getattr(event, "unified_msg_origin", "") or ""),
+                    "sender_role": self._event_sender_role(event),
+                    # 消息来源：native = 框架原生链路，heart = 天使之心重写过 prompt。
+                    # 来源在记账时定死，反思只读这个标记，不再从正文形状推断。
+                    "source": self._event_prompt_source(event),
                     "timestamp": time.time(),
                 },
             )
@@ -391,6 +398,46 @@ class AngelMemoryPlugin(Star):
             sender_name = str(getattr(event, "sender_name", "") or "").strip()
 
         return sender_id, sender_name
+
+    @staticmethod
+    def _event_prompt_source(event: AstrMessageEvent) -> str:
+        """这一轮 prompt 的来源：``heart``（天使之心重写过）还是 ``native``。
+
+        首选天使之心 2.5.2 起显式打的 ``angelheart_prompt_rewritten`` 标记。
+        旧版本天使之心没有这个标记，退回它挂在事件上的 ``angelheart_context``
+        作为兼容判据——那是为别的目的挂的旁路上下文，只能算旧版兜底。
+        """
+        try:
+            written = event.get_extra("angelheart_prompt_rewritten")
+        except Exception:
+            written = None
+        if written is not None:
+            return "heart" if written else "native"
+        return "heart" if getattr(event, "angelheart_context", None) else "native"
+
+    # 与天使之心 roles/front_desk.py 的 SENDER_ROLE_LABELS 保持一致
+    SENDER_ROLE_LABELS: ClassVar[dict[str, str]] = {
+        "owner": "群主",
+        "admin": "管理",
+        "member": "群友",
+    }
+
+    @classmethod
+    def _event_sender_role(cls, event: AstrMessageEvent) -> str:
+        """取发送者的群角色标签（群主/管理/群友），取不到返回空串。
+
+        只读上游随消息一起给的 sender.role，不额外调 API；私聊会话没有这个字段。
+        """
+        try:
+            message_obj = getattr(event, "message_obj", None)
+            raw = getattr(message_obj, "raw_message", None)
+            sender = raw.get("sender") if isinstance(raw, dict) else getattr(raw, "sender", None)
+            raw_role = sender.get("role") if isinstance(sender, dict) else getattr(sender, "role", None)
+            if not isinstance(raw_role, str):
+                return ""
+            return cls.SENDER_ROLE_LABELS.get(raw_role.strip().lower(), "")
+        except Exception:
+            return ""
 
     @classmethod
     def _resolve_agent_response_text(cls, run_context, response) -> str:
