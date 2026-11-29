@@ -1148,6 +1148,10 @@ class DeepMind:
             "resp": resp_text,
             "sender_id": str(turn.get("sender_id") or "").strip(),
             "sender_name": str(turn.get("sender_name") or "").strip(),
+            # 记账时标定的来源与抬头材料，反思阶段直接用，不再重新推断
+            "chat_id": str(turn.get("chat_id") or ""),
+            "sender_role": str(turn.get("sender_role") or "").strip(),
+            "source": str(turn.get("source") or "native"),
             "memories": self._turn_memories(reflection_input),
         }
         now = time.time()

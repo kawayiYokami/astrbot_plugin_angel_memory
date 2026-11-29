@@ -88,7 +88,17 @@ def _deepmind(threshold=3):
     return deepmind
 
 
-def _turn_event(req=None, resp="", when=None, sender_id="", sender_name="", **kwargs):
+def _turn_event(
+    req=None,
+    resp="",
+    when=None,
+    sender_id="",
+    sender_name="",
+    chat_id="",
+    sender_role="",
+    source="native",
+    **kwargs,
+):
     return _StubEvent(
         extras={
             "angel_reflection_turn": {
@@ -96,6 +106,9 @@ def _turn_event(req=None, resp="", when=None, sender_id="", sender_name="", **kw
                 "resp": resp,
                 "sender_id": sender_id,
                 "sender_name": sender_name,
+                "chat_id": chat_id,
+                "sender_role": sender_role,
+                "source": source,
                 "timestamp": time.time() if when is None else when,
             }
         },
@@ -398,6 +411,56 @@ def test_sender_header_keeps_id_when_nickname_missing():
 
     assert content.startswith("[群友: (ID: 123456)] (")
     assert content.endswith("): 在吗")
+
+
+def test_sender_fields_survive_the_recording_step():
+    """记账那一步要把来源与抬头材料带进来，否则反思阶段拿不到。
+
+    这条走的是真实入口：写 turn → _record_reflection_turn → 摊平，
+    不直接构造 turns，才能锁住「记账时丢字段」这种只在链路中间才暴露的问题。
+    """
+    deepmind = _deepmind(threshold=2)
+    _record(
+        deepmind,
+        "s1",
+        req=_Req("这周都是校运会"),
+        resp="",
+        when=1000.0,
+        sender_id="123456",
+        sender_name="小明",
+        chat_id="aiocqhttp:GroupMessage:1000",
+        sender_role="群友",
+        source="heart",
+    )
+
+    turn = deepmind._reflection_states["s1"]["turns"][0]
+    assert turn["chat_id"] == "aiocqhttp:GroupMessage:1000"
+    assert turn["sender_role"] == "群友"
+    assert turn["source"] == "heart"
+
+    # 来源是 heart，摊平时不该再补一层抬头
+    records = deepmind._turns_to_chat_records([turn])
+    assert records[0]["content"] == "这周都是校运会"
+
+
+def test_native_source_gets_header_through_the_recording_step():
+    """native 来源经过记账、摊平后，抬头按群聊格式补上。"""
+    deepmind = _deepmind(threshold=2)
+    _record(
+        deepmind,
+        "s1",
+        req=_Req("这周都是校运会"),
+        resp="",
+        when=1000.0,
+        sender_id="123456",
+        sender_name="小明",
+        chat_id="aiocqhttp:GroupMessage:1000",
+        sender_role="管理",
+        source="native",
+    )
+
+    records = deepmind._turns_to_chat_records(deepmind._reflection_states["s1"]["turns"])
+    assert records[0]["content"].startswith("[管理: 小明 (ID: 123456)] (")
 
 
 def test_private_chat_header_has_no_role_label():
