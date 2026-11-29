@@ -358,7 +358,15 @@ def test_turn_without_user_text_only_emits_assistant():
     assert records[0]["content"].endswith(": 只有回复")
 
 
-def _user_content(deepmind, prompt, sender_id="", sender_name=""):
+def _user_content(
+    deepmind,
+    prompt,
+    sender_id="",
+    sender_name="",
+    chat_id="aiocqhttp:GroupMessage:1000",
+    sender_role="",
+    heart_managed=False,
+):
     records = deepmind._turns_to_chat_records(
         [
             {
@@ -367,6 +375,9 @@ def _user_content(deepmind, prompt, sender_id="", sender_name=""):
                 "resp": "",
                 "sender_id": sender_id,
                 "sender_name": sender_name,
+                "chat_id": chat_id,
+                "sender_role": sender_role,
+                "heart_managed": heart_managed,
             }
         ]
     )
@@ -374,7 +385,7 @@ def _user_content(deepmind, prompt, sender_id="", sender_name=""):
 
 
 def test_plain_user_text_gets_sender_header():
-    """私聊这类只有正文的用户消息，按本轮发送者补段首，反思模型才知道是谁说的。"""
+    """只有正文的用户消息，按天使之心的抬头补发言人，反思模型才知道是谁说的。"""
     content = _user_content(_deepmind(), "这周都是校运会", sender_id="123456", sender_name="小明")
 
     assert content.startswith("[群友: 小明 (ID: 123456)] (")
@@ -385,8 +396,44 @@ def test_sender_header_keeps_id_when_nickname_missing():
     """平台没给昵称时仍写出用户 ID，不能退回无标识正文。"""
     content = _user_content(_deepmind(), "在吗", sender_id="123456")
 
-    assert content.startswith("[群友 (ID: 123456)] (")
+    assert content.startswith("[群友: (ID: 123456)] (")
     assert content.endswith("): 在吗")
+
+
+def test_private_chat_header_has_no_role_label():
+    """私聊没有群角色，抬头只留昵称与 ID，和天使之心私聊格式一致。"""
+    content = _user_content(
+        _deepmind(),
+        "在吗",
+        sender_id="123456",
+        sender_name="小明",
+        chat_id="aiocqhttp:FriendMessage:123456",
+    )
+
+    assert content.startswith("[小明 (ID: 123456)] (")
+    assert content.endswith("): 在吗")
+
+
+def test_header_uses_group_role_label():
+    """群主、管理要用各自的标签，不能一律写成群友。"""
+    content = _user_content(
+        _deepmind(), "公告", sender_id="1", sender_name="群主大人", sender_role="群主"
+    )
+
+    assert content.startswith("[群主: 群主大人 (ID: 1)] (")
+
+
+def test_heart_managed_turn_is_not_given_second_header():
+    """天使之心接管过的轮次，prompt 已自带抬头，不能再补一层。"""
+    content = _user_content(
+        _deepmind(),
+        "这周都是校运会",
+        sender_id="123456",
+        sender_name="小明",
+        heart_managed=True,
+    )
+
+    assert content == "这周都是校运会"
 
 
 def test_existing_speaker_header_is_kept_as_is():
