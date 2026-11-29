@@ -1027,10 +1027,10 @@ class DeepMind:
             sender_id = str(turn.get("sender_id") or "").strip()
             sender_name = str(turn.get("sender_name") or "").strip()
             if user_text:
-                # 主判据是「天使之心有没有重写过这一轮」，不是正文长什么样；
-                # 正则只作兜底，防止别的来源已经写过抬头时重复补。
+                # 主判据是记账时定死的来源（heart / native），不推断正文形状；
+                # 段首正则只作兜底，防止别的来源已经写过抬头时重复补。
                 if (
-                    not turn.get("heart_managed")
+                    turn.get("source") != "heart"
                     and sender_id
                     and not SmallModelPromptBuilder.SPEAKER_HEADER_RE.match(user_text)
                 ):

@@ -365,7 +365,7 @@ def _user_content(
     sender_name="",
     chat_id="aiocqhttp:GroupMessage:1000",
     sender_role="",
-    heart_managed=False,
+    source="native",
 ):
     records = deepmind._turns_to_chat_records(
         [
@@ -377,7 +377,7 @@ def _user_content(
                 "sender_name": sender_name,
                 "chat_id": chat_id,
                 "sender_role": sender_role,
-                "heart_managed": heart_managed,
+                "source": source,
             }
         ]
     )
@@ -423,27 +423,32 @@ def test_header_uses_group_role_label():
     assert content.startswith("[群主: 群主大人 (ID: 1)] (")
 
 
-def test_heart_managed_turn_is_not_given_second_header():
-    """天使之心接管过的轮次，prompt 已自带抬头，不能再补一层。"""
+def test_heart_sourced_turn_is_not_given_second_header():
+    """来源是天使之心的轮次，prompt 已自带抬头，不能再补一层。"""
     content = _user_content(
         _deepmind(),
         "这周都是校运会",
         sender_id="123456",
         sender_name="小明",
-        heart_managed=True,
+        source="heart",
     )
 
     assert content == "这周都是校运会"
 
 
-def test_existing_speaker_header_is_kept_as_is():
-    """天使之心给出的段首已带身份，原样透传，不叠第二层。"""
+def test_heart_source_prompt_is_kept_as_is():
+    """来源是天使之心时，整段 prompt 原样透传，不再逐条判断正文形状。"""
     prompt = (
         "[#12 群友: 小红 (ID: 654321)] (2026-11-28 18:16): 你好\n"
         "[#13 群友: 小明 (ID: 123456)] (2026-11-28 18:17): 我也在"
     )
 
-    assert _user_content(_deepmind(), prompt, sender_id="123456", sender_name="小明") == prompt
+    assert (
+        _user_content(
+            _deepmind(), prompt, sender_id="123456", sender_name="小明", source="heart"
+        )
+        == prompt
+    )
 
 
 def test_user_text_without_sender_id_is_unchanged():

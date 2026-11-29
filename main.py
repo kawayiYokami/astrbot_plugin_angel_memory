@@ -361,8 +361,9 @@ class AngelMemoryPlugin(Star):
                     # 反思署名要用与天使之心同一套抬头，缺了 chat_id 与角色只能瞎猜
                     "chat_id": str(getattr(event, "unified_msg_origin", "") or ""),
                     "sender_role": self._event_sender_role(event),
-                    # 天使之心重写过 prompt 时，正文每条已经自带抬头，不能再补一遍
-                    "heart_managed": bool(getattr(event, "angelheart_context", None)),
+                    # 消息来源：native = 框架原生链路，heart = 天使之心重写过上下文。
+                    # 来源在记账时定死，反思只读这个标记，不再从正文形状推断。
+                    "source": "heart" if getattr(event, "angelheart_context", None) else "native",
                     "timestamp": time.time(),
                 },
             )
