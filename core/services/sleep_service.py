@@ -62,6 +62,7 @@ class DeepMindSleepService:
                 "skipped": False,
                 "elapsed_ms": 0,
                 "error": "",
+                "warning": "",
             }
             return False
         async with self._run_lock:
@@ -90,12 +91,16 @@ class DeepMindSleepService:
 
             cleanup_completed_at = time.time()
             deepmind.logger.debug("[睡眠] 阶段=后置维护 开始")
-            await self.maintenance_service.run_post_consolidate(cleanup_completed_at=cleanup_completed_at)
+            post_result = await self.maintenance_service.run_post_consolidate(cleanup_completed_at=cleanup_completed_at)
             deepmind.logger.debug("[睡眠] 阶段=后置维护 完成")
 
             await self._record_sleep_trace(recycle_result, start_time)
             status = "skipped" if recycle_result.get("skipped") else "success"
-            self._finish(status, start_time, recycle_result=recycle_result)
+            warning = ""
+            if status in {"success", "skipped"} and str(post_result.get("status", "")) == "failed":
+                detail = str(post_result.get("error", "") or "").strip()
+                warning = f"整理已完成，但每日备份失败：{detail}" if detail else "整理已完成，但每日备份失败"
+            self._finish(status, start_time, recycle_result=recycle_result, warning=warning)
             return True
         except Exception as e:
             elapsed_time = time.time() - start_time
@@ -111,6 +116,7 @@ class DeepMindSleepService:
         recycle_result: dict[str, Any] | None = None,
         error: str = "",
         message: str = "",
+        warning: str = "",
     ) -> None:
         rec = recycle_result or {}
         self.last_result = {
@@ -124,6 +130,7 @@ class DeepMindSleepService:
             "skipped": bool(rec.get("skipped", False)),
             "elapsed_ms": int((time.time() - start_time) * 1000),
             "error": error or str(rec.get("error", "") or ""),
+            "warning": warning,
         }
 
     async def _recycle_memories(self) -> dict[str, Any]:

@@ -4,6 +4,14 @@ from pathlib import Path
 from typing import Any
 
 
+def _summarize_exception(exc: BaseException, limit: int = 200) -> str:
+    """异常摘要：类型 + 消息，截断到合理长度，避免整段 traceback 进结果。"""
+    text = f"{type(exc).__name__}: {exc}".strip()
+    if len(text) > limit:
+        text = text[: limit - 3] + "..."
+    return text
+
+
 class SleepMaintenanceService:
     """睡眠维护管线：p-memory 模式仅保留每日 JSON 备份。"""
 
@@ -45,22 +53,27 @@ class SleepMaintenanceService:
         """p-memory 模式无前置任务，直接跳过。"""
         return "skipped"
 
-    async def run_post_consolidate(self, cleanup_completed_at: float) -> None:
-        """清理后维护：仅每日 JSON 备份。"""
+    async def run_post_consolidate(self, cleanup_completed_at: float) -> dict[str, Any]:
+        """清理后维护：仅每日 JSON 备份；返回 {"status", "error"} 供调用方汇总。"""
         deepmind = self.deepmind
         plugin_context = getattr(deepmind, "plugin_context", None)
         if plugin_context is None:
-            return
+            return {"status": "skipped", "error": ""}
 
         state = self._load_state()
         state["cleanup_last_sleep_at"] = cleanup_completed_at
 
         start = time.time()
+        error = ""
         try:
             status = await self._task_daily_json_backup(state)
         except Exception as e:
             status = "failed"
+            error = _summarize_exception(e)
             deepmind.logger.error(f"[睡眠维护] 任务异常 _task_daily_json_backup: {e}", exc_info=True)
+        if status == "failed" and not error:
+            # 组件不可用的失败路径没有异常对象，给个看得懂的原因
+            error = "记忆组件不可用"
 
         self._save_state(state)
         cost_ms = int((time.time() - start) * 1000)
@@ -70,6 +83,7 @@ class SleepMaintenanceService:
             deepmind.logger.info(f"[睡眠维护] 后置维护完成 成功=0 失败=1 跳过=0 耗时毫秒={cost_ms}")
         else:
             deepmind.logger.info(f"[睡眠维护] 后置维护完成 成功=0 失败=0 跳过=1 耗时毫秒={cost_ms}")
+        return {"status": status, "error": error}
 
     async def _task_daily_json_backup(self, state: dict[str, Any]) -> str:
         deepmind = self.deepmind

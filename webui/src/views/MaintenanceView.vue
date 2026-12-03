@@ -71,6 +71,14 @@
           >
             整理完成，但审查被跳过（未删除任何记忆）：{{ sleepResult.error || '未返回原因' }}
           </v-alert>
+          <v-alert
+            v-else-if="sleepResult.warning"
+            type="warning"
+            variant="tonal"
+            density="compact"
+          >
+            {{ sleepResult.warning }}
+          </v-alert>
         </v-card-text>
       </v-card>
 
@@ -218,7 +226,13 @@ async function triggerSleep() {
       } else {
         toast.success(`整理完成：${summary}`)
       }
-      await reloadState()
+      // 整理本身已成功，刷新状态失败不能反过来报「整理失败」
+      try {
+        await reloadState()
+      } catch (e) {
+        console.error('整理完成后刷新维护状态失败:', e)
+        toast.warning('整理已完成，但维护状态刷新失败')
+      }
     } else {
       toast.error(`整理失败：${data.error || data.message || '未知错误'}`)
     }
