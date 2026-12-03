@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import datetime
+import logging
 import sys
 import time
 import types
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -22,6 +25,7 @@ if CORE_PACKAGE not in sys.modules:
     package.__path__ = [str(Path(__file__).resolve().parents[1] / "core")]
     sys.modules[CORE_PACKAGE] = package
 
+from astrbot_plugin_angel_memory.core.deepmind import DeepMind
 from astrbot_plugin_angel_memory.core.sleep_schedule import (
     seconds_until_next_sleep,
     should_run_sleep,
@@ -63,3 +67,67 @@ def test_should_run_sleep_blocks_same_day():
 
 def test_today_key_is_date_only():
     assert today_key() == time.strftime("%Y-%m-%d", time.localtime())
+
+
+class _FakeSleepService:
+    """按预设序列返回状态；记录调用次数。"""
+
+    def __init__(self, statuses):
+        self.statuses = list(statuses)
+        self.calls = 0
+        self.last_result = None
+
+    async def sleep(self):
+        index = min(self.calls, len(self.statuses) - 1)
+        status = self.statuses[index]
+        self.calls += 1
+        self.last_result = {"status": status}
+        return status != "busy"
+
+
+def _scheduled_deepmind(service, retry_wait=0.001):
+    fake = SimpleNamespace(
+        _last_sleep_day="",
+        _sleep_stop_event=asyncio.Event(),
+        sleep_service=service,
+        logger=logging.getLogger("sleep-scheduler-test"),
+    )
+    fake.SLEEP_MAX_RETRIES = 10
+    fake.SLEEP_RETRY_WAIT_SECONDS = retry_wait
+    return fake
+
+
+def test_busy_does_not_mark_today_but_retry_success_does():
+    service = _FakeSleepService(["busy", "success"])
+    fake = _scheduled_deepmind(service)
+
+    asyncio.run(DeepMind._run_scheduled_sleep(fake))
+
+    assert service.calls == 2
+    assert fake._last_sleep_day == today_key()
+
+
+def test_all_busy_gives_up_without_marking_today():
+    service = _FakeSleepService(["busy"])
+    fake = _scheduled_deepmind(service)
+    fake.SLEEP_MAX_RETRIES = 2
+
+    asyncio.run(DeepMind._run_scheduled_sleep(fake))
+
+    # 初始 1 次 + 重试 2 次，全程撞锁
+    assert service.calls == 3
+    assert fake._last_sleep_day == ""
+
+
+def test_stop_event_aborts_retry_wait():
+    service = _FakeSleepService(["busy"])
+    fake = _scheduled_deepmind(service, retry_wait=30)
+    fake._sleep_stop_event.set()  # 模拟停机：等待应立刻返回而不是真等 30 秒
+
+    started = time.monotonic()
+    asyncio.run(DeepMind._run_scheduled_sleep(fake))
+    elapsed = time.monotonic() - started
+
+    assert service.calls == 1
+    assert fake._last_sleep_day == ""
+    assert elapsed < 5

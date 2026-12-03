@@ -74,6 +74,9 @@ if SERVICES_PACKAGE not in sys.modules:
     package.__path__ = [str(Path(__file__).resolve().parents[1] / "core" / "services")]
     sys.modules[SERVICES_PACKAGE] = package
 
+from astrbot_plugin_angel_memory.core.services.sleep_maintenance_service import (
+    SleepMaintenanceService,
+)
 from astrbot_plugin_angel_memory.core.services.sleep_service import DeepMindSleepService
 from astrbot_plugin_angel_memory.llm_memory.models.data_models import (
     BaseMemory,
@@ -233,6 +236,61 @@ def test_empty_response_skips_whole_batch():
     assert result["skipped"] is True
 
 
+def test_manual_trigger_rejected_while_already_running():
+    memory_system = _FakeMemorySystem([_memory("mem-0")])
+    deepmind = _FakeDeepMind(memory_system, _FakeProvider(_verdict_responder(["delete"])))
+    service = DeepMindSleepService(deepmind)
+
+    async def scenario():
+        await service._run_lock.acquire()
+        try:
+            return await service.sleep()
+        finally:
+            service._run_lock.release()
+
+    ok = asyncio.run(scenario())
+
+    assert ok is False
+    assert service.last_result["status"] == "busy"
+    # 撞上已在跑的整理时必须一条都不碰
+    assert memory_system.decay_calls == 0
+    assert memory_system.applied == []
+
+
+def _live_short_id_responder(verdicts):
+    """按当前 `- id:m0-xxxx` 清单格式解析，不受旧测试里反引号正则的影响。"""
+
+    def responder(prompt: str) -> str:
+        ids = re.findall(r"- id:(m\d+-\S+)", prompt)
+        decisions = [
+            {"id": ids[index], "verdict": verdict}
+            for index, verdict in enumerate(verdicts)
+            if verdict and index < len(ids)
+        ]
+        return json.dumps({"decisions": decisions}, ensure_ascii=False)
+
+    return responder
+
+
+def test_sleep_success_reports_counts_and_elapsed():
+    memory_system = _FakeMemorySystem([_memory("mem-0"), _memory("mem-1")])
+    deepmind = _FakeDeepMind(
+        memory_system,
+        _FakeProvider(_live_short_id_responder(["delete", "keep"])),
+    )
+    service = DeepMindSleepService(deepmind)
+
+    ok = asyncio.run(service.sleep())
+
+    result = service.last_result
+    assert ok is True
+    assert result["status"] == "success"
+    assert result["candidates"] == 2
+    assert result["deleted"] == 1
+    assert result["promoted"] == 1
+    assert result["elapsed_ms"] >= 0
+
+
 def test_sleep_records_trace_with_summary():
     memory_system = _FakeMemorySystem([_memory("mem-0")])
     deepmind = _FakeDeepMind(memory_system, _FakeProvider(_verdict_responder(["delete"])))
@@ -249,3 +307,125 @@ def test_sleep_records_trace_with_summary():
     assert "记忆清单" in record["prompt"]
     assert record["system_prompt"]
     assert "判断-mem-0" not in record["system_prompt"]
+
+
+class _FakeReviewer:
+    """直接按候选 id 给裁决，绕开提示词清单格式。"""
+
+    def __init__(self, decisions):
+        self._decisions = decisions
+
+    async def review(self, candidates):
+        return SimpleNamespace(
+            decisions=dict(self._decisions),
+            prompt="prompt",
+            system_prompt="system_prompt",
+            response="response",
+        )
+
+
+class _FakeMaintenanceService:
+    def __init__(self, post_result):
+        self.post_result = post_result
+        self.pre_calls = 0
+        self.post_calls = 0
+
+    async def run_pre_consolidate(self):
+        self.pre_calls += 1
+        return "skipped"
+
+    async def run_post_consolidate(self, cleanup_completed_at):
+        self.post_calls += 1
+        return dict(self.post_result)
+
+
+def _service_with_post(decisions, post_result):
+    memory_system = _FakeMemorySystem([_memory("mem-0")])
+    deepmind = _FakeDeepMind(memory_system, _FakeProvider())
+    service = DeepMindSleepService(deepmind)
+    service.reviewer = _FakeReviewer(decisions)
+    service.maintenance_service = _FakeMaintenanceService(post_result)
+    return service
+
+
+def test_backup_failure_surfaces_warning_without_changing_status():
+    service = _service_with_post(
+        {"mem-0": "delete"},
+        {"status": "failed", "error": "OSError: disk full"},
+    )
+
+    ok = asyncio.run(service.sleep())
+
+    result = service.last_result
+    assert ok is True
+    assert result["status"] == "success"
+    assert "每日备份失败" in result["warning"]
+    assert "disk full" in result["warning"]
+    # 回收阶段已完成的计数不能因备份失败而丢
+    assert result["candidates"] == 1
+    assert result["deleted"] == 1
+    assert result["elapsed_ms"] >= 0
+
+
+def test_backup_skipped_does_not_emit_warning():
+    service = _service_with_post(
+        {"mem-0": "keep"},
+        {"status": "skipped", "error": ""},
+    )
+
+    ok = asyncio.run(service.sleep())
+
+    result = service.last_result
+    assert ok is True
+    assert result["status"] == "success"
+    assert result["warning"] == ""
+
+
+def test_backup_success_does_not_emit_warning():
+    service = _service_with_post(
+        {"mem-0": "keep"},
+        {"status": "success", "error": ""},
+    )
+
+    ok = asyncio.run(service.sleep())
+
+    assert ok is True
+    assert service.last_result["warning"] == ""
+
+
+def test_post_consolidate_reports_failed_with_short_summary(tmp_path):
+    class _Ctx:
+        def get_memory_center_dir(self):
+            return tmp_path
+
+        def get_component(self, name):
+            return None
+
+    deepmind = SimpleNamespace(
+        plugin_context=_Ctx(),
+        logger=logging.getLogger("maint-test"),
+    )
+    service = SleepMaintenanceService(deepmind)
+
+    async def boom(state):
+        raise OSError("disk full while writing backup")
+
+    service._task_daily_json_backup = boom
+
+    result = asyncio.run(service.run_post_consolidate(cleanup_completed_at=123.0))
+
+    assert result["status"] == "failed"
+    assert "disk full" in result["error"]
+    assert len(result["error"]) <= 200
+
+
+def test_post_consolidate_skips_when_context_missing():
+    deepmind = SimpleNamespace(
+        plugin_context=None,
+        logger=logging.getLogger("maint-test"),
+    )
+    service = SleepMaintenanceService(deepmind)
+
+    result = asyncio.run(service.run_post_consolidate(cleanup_completed_at=1.0))
+
+    assert result == {"status": "skipped", "error": ""}

@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import time
 from typing import Any
 
 from quart import jsonify, request
@@ -53,6 +54,44 @@ class MaintenanceAPI:
             except Exception as e:
                 result["backups_error"] = str(e)
 
+        return jsonify(result)
+
+    async def trigger_sleep(self):
+        """手动触发一次睡眠整理；与定时调度共用同一把锁，撞上即拒绝。"""
+        deepmind = self.plugin_context.get_component("deepmind")
+        service = getattr(deepmind, "sleep_service", None)
+        if service is None:
+            return jsonify(
+                {
+                    "success": False,
+                    "status": "unavailable",
+                    "message": "睡眠整理服务未就绪",
+                    "error": "",
+                }
+            )
+
+        started = time.time()
+        try:
+            ok = bool(await service.sleep())
+        except Exception as e:
+            return jsonify(
+                {
+                    "success": False,
+                    "status": "failed",
+                    "message": "整理失败",
+                    "error": str(e),
+                    "elapsed_ms": int((time.time() - started) * 1000),
+                }
+            )
+
+        result = dict(getattr(service, "last_result", None) or {})
+        result.setdefault("elapsed_ms", int((time.time() - started) * 1000))
+        result.setdefault("error", "")
+        result.setdefault("message", "")
+        result.setdefault("candidates", 0)
+        result.setdefault("deleted", 0)
+        result.setdefault("promoted", 0)
+        result["success"] = ok
         return jsonify(result)
 
     async def download_backup(self):

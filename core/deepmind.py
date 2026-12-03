@@ -70,6 +70,10 @@ class DeepMind:
     4. 像人的潜识一样，默默工作，不打扰主意识思考
     """
 
+    # 定时整理撞上手动触发时最多再等 10 分钟（约一次整理的最长耗时）后放弃
+    SLEEP_RETRY_WAIT_SECONDS = 60
+    SLEEP_MAX_RETRIES = 10
+
     def __init__(
         self,
         config,
@@ -720,10 +724,28 @@ class DeepMind:
             self.logger.info(f"[睡眠] 调度 跳过（今日已执行）date={today_key()}")
             return
         self.logger.debug(f"[睡眠] 调度 触发 date={today_key()}")
-        try:
+
+        max_retries = self.SLEEP_MAX_RETRIES
+        retry_wait = self.SLEEP_RETRY_WAIT_SECONDS
+        for attempt in range(max_retries + 1):
             await self.sleep_service.sleep()
-        finally:
-            self._last_sleep_day = today_key()
+            result = getattr(self.sleep_service, "last_result", None) or {}
+            # 撞锁（busy）代表这一轮根本没做事，不能记成「今日已整理」
+            if str(result.get("status", "")) != "busy":
+                self._last_sleep_day = today_key()
+                return
+            if attempt >= max_retries:
+                break
+            self.logger.info(
+                f"[睡眠] 调度 撞锁，{retry_wait} 秒后重试 ({attempt + 1}/{max_retries}) date={today_key()}"
+            )
+            try:
+                # 用 stop_event 等待，停机时立即退出而不是干等 60 秒
+                await asyncio.wait_for(self._sleep_stop_event.wait(), timeout=retry_wait)
+                return
+            except TimeoutError:
+                continue
+        self.logger.warning(f"[睡眠] 调度 放弃（今天因长时间被占用而放弃）date={today_key()} 重试次数={max_retries}")
 
     def _complete_reflection_trace(
         self,
