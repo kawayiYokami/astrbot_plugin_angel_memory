@@ -208,6 +208,34 @@ def test_review_raises_on_timeout(monkeypatch):
     assert "超时" in str(excinfo.value)
 
 
+def test_timeout_defaults_to_600_when_unset():
+    reviewer = MemoryRetirementReviewer(context=_FakeContext(None), provider_id="p")
+
+    assert reviewer.resolve_timeout_seconds() == 600.0
+
+
+def test_timeout_reads_configured_value():
+    reviewer = MemoryRetirementReviewer(
+        context=_FakeContext(None),
+        provider_id="p",
+        timeout_provider=lambda: 900,
+    )
+
+    assert reviewer.resolve_timeout_seconds() == 900.0
+
+
+def test_timeout_clamps_to_allowed_range():
+    low = MemoryRetirementReviewer(
+        context=_FakeContext(None), provider_id="p", timeout_provider=lambda: 30
+    )
+    high = MemoryRetirementReviewer(
+        context=_FakeContext(None), provider_id="p", timeout_provider=lambda: 99999
+    )
+
+    assert low.resolve_timeout_seconds() == 60.0
+    assert high.resolve_timeout_seconds() == 3600.0
+
+
 def test_review_raises_on_invalid_json():
     provider = _FakeProvider(text="我无法完成这个请求。")
 

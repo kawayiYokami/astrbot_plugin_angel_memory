@@ -65,6 +65,7 @@ def register_all_routes(context: Context, plugin_context, plugin=None) -> None:
         (f"/{PLUGIN_NAME}/import", maintenance_api.import_snapshot, ["POST"], "导入快照"),
         # 维护
         (f"/{PLUGIN_NAME}/maintenance", maintenance_api.get_maintenance_state, ["GET"], "维护状态"),
+        (f"/{PLUGIN_NAME}/maintenance/sleep", maintenance_api.trigger_sleep, ["POST"], "手动触发睡眠整理"),
         (f"/{PLUGIN_NAME}/maintenance/download-backup", maintenance_api.download_backup, ["GET"], "下载备份"),
         # 用户画像
         (f"/{PLUGIN_NAME}/profiles", profile_api.list_users, ["GET"], "用户画像列表"),

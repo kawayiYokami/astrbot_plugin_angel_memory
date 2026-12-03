@@ -233,6 +233,61 @@ def test_empty_response_skips_whole_batch():
     assert result["skipped"] is True
 
 
+def test_manual_trigger_rejected_while_already_running():
+    memory_system = _FakeMemorySystem([_memory("mem-0")])
+    deepmind = _FakeDeepMind(memory_system, _FakeProvider(_verdict_responder(["delete"])))
+    service = DeepMindSleepService(deepmind)
+
+    async def scenario():
+        await service._run_lock.acquire()
+        try:
+            return await service.sleep()
+        finally:
+            service._run_lock.release()
+
+    ok = asyncio.run(scenario())
+
+    assert ok is False
+    assert service.last_result["status"] == "busy"
+    # 撞上已在跑的整理时必须一条都不碰
+    assert memory_system.decay_calls == 0
+    assert memory_system.applied == []
+
+
+def _live_short_id_responder(verdicts):
+    """按当前 `- id:m0-xxxx` 清单格式解析，不受旧测试里反引号正则的影响。"""
+
+    def responder(prompt: str) -> str:
+        ids = re.findall(r"- id:(m\d+-\S+)", prompt)
+        decisions = [
+            {"id": ids[index], "verdict": verdict}
+            for index, verdict in enumerate(verdicts)
+            if verdict and index < len(ids)
+        ]
+        return json.dumps({"decisions": decisions}, ensure_ascii=False)
+
+    return responder
+
+
+def test_sleep_success_reports_counts_and_elapsed():
+    memory_system = _FakeMemorySystem([_memory("mem-0"), _memory("mem-1")])
+    deepmind = _FakeDeepMind(
+        memory_system,
+        _FakeProvider(_live_short_id_responder(["delete", "keep"])),
+    )
+    service = DeepMindSleepService(deepmind)
+
+    ok = asyncio.run(service.sleep())
+
+    result = service.last_result
+    assert ok is True
+    assert result["status"] == "success"
+    assert result["candidates"] == 2
+    assert result["deleted"] == 1
+    assert result["promoted"] == 1
+    assert result["elapsed_ms"] >= 0
+
+
 def test_sleep_records_trace_with_summary():
     memory_system = _FakeMemorySystem([_memory("mem-0")])
     deepmind = _FakeDeepMind(memory_system, _FakeProvider(_verdict_responder(["delete"])))

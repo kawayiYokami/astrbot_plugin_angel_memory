@@ -12,7 +12,7 @@ import asyncio
 import json
 import time
 import uuid
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -51,7 +51,10 @@ class RetirementReviewOutcome:
 class MemoryRetirementReviewer:
     """把候选记忆清单交给 LLM，回收「记忆编号 -> 裁决」表。"""
 
-    REVIEW_TIMEOUT_SECONDS = 120.0
+    # 读不到配置时的兜底超时（秒）：默认十分钟
+    REVIEW_TIMEOUT_SECONDS = 600.0
+    MIN_REVIEW_TIMEOUT_SECONDS = 60.0
+    MAX_REVIEW_TIMEOUT_SECONDS = 3600.0
 
     def __init__(
         self,
@@ -59,13 +62,36 @@ class MemoryRetirementReviewer:
         provider_id: str,
         logger: Any = None,
         id_token: str = "",
+        timeout_provider: Callable[[], Any] | None = None,
     ):
         self.context = context
         self.provider_id = str(provider_id or "")
         self.logger = logger
+        # 每次审查时现读超时，配置改了立即生效
+        self._timeout_provider = timeout_provider
         # 清单编号带一次性后缀：提示词示例里的 m0/m1 与本次候选不同域，
         # 模型复述示例也不会映射到真实记忆
         self._id_token = str(id_token or uuid.uuid4().hex[:4])
+
+    def resolve_timeout_seconds(self) -> float:
+        """解析本次审查超时：配置值钳到 [60, 3600]，读不到时回落到类常量。"""
+        raw: Any = None
+        if self._timeout_provider is not None:
+            try:
+                raw = self._timeout_provider()
+            except Exception:
+                raw = None
+        if raw is None:
+            return float(self.REVIEW_TIMEOUT_SECONDS)
+        try:
+            value = float(raw)
+        except (TypeError, ValueError):
+            return float(self.REVIEW_TIMEOUT_SECONDS)
+        if value < self.MIN_REVIEW_TIMEOUT_SECONDS:
+            return self.MIN_REVIEW_TIMEOUT_SECONDS
+        if value > self.MAX_REVIEW_TIMEOUT_SECONDS:
+            return self.MAX_REVIEW_TIMEOUT_SECONDS
+        return value
 
     async def review(self, candidates: Sequence[BaseMemory]) -> RetirementReviewOutcome:
         """审查候选列表；失败抛 RetirementReviewError，成功返回裁决表。"""
@@ -82,14 +108,15 @@ class MemoryRetirementReviewer:
                 system_prompt=system_prompt,
             )
 
+        timeout_seconds = self.resolve_timeout_seconds()
         try:
             llm_response = await asyncio.wait_for(
                 provider.text_chat(prompt=user_prompt, system_prompt=system_prompt),
-                timeout=self.REVIEW_TIMEOUT_SECONDS,
+                timeout=timeout_seconds,
             )
         except TimeoutError:
             raise RetirementReviewError(
-                f"审查调用超时（{int(self.REVIEW_TIMEOUT_SECONDS)} 秒）",
+                f"审查调用超时（{int(timeout_seconds)} 秒）",
                 prompt=user_prompt,
                 system_prompt=system_prompt,
             ) from None

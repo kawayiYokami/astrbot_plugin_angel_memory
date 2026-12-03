@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import time
 from collections.abc import Sequence
 from typing import Any
@@ -22,17 +23,62 @@ class DeepMindSleepService:
             context=getattr(deepmind, "context", None),
             provider_id=getattr(deepmind, "provider_id", ""),
             logger=getattr(deepmind, "logger", None),
+            timeout_provider=self._read_review_timeout,
         )
+        # 同一时刻只允许一次整理：定时调度与手动触发共用这把锁
+        self._run_lock = asyncio.Lock()
+        # 最近一次 sleep() 的结构化结果，供手动触发接口回报
+        self.last_result: dict[str, Any] | None = None
+
+    def _read_review_timeout(self) -> Any:
+        """现读审查超时配置 sleep_retirement.review_timeout_seconds。"""
+        deepmind = self.deepmind
+        default = MemoryRetirementReviewer.REVIEW_TIMEOUT_SECONDS
+        reader = getattr(deepmind, "_read_group_value", None)
+        if callable(reader):
+            return reader("sleep_retirement", "review_timeout_seconds", default)
+        plugin_context = getattr(deepmind, "plugin_context", None)
+        if plugin_context is not None:
+            try:
+                group = plugin_context.get_config("sleep_retirement", {}) or {}
+            except Exception:
+                group = {}
+            if isinstance(group, dict) and "review_timeout_seconds" in group:
+                return group.get("review_timeout_seconds")
+        return default
 
     async def sleep(self) -> bool:
+        """睡眠整理统一入口；正在整理时直接拒绝，不并发执行。"""
+        if self._run_lock.locked():
+            self.deepmind.logger.info("[睡眠] 跳过（正在整理中）")
+            self.last_result = {
+                "status": "busy",
+                "ok": False,
+                "message": "正在整理中，请稍后再试",
+                "candidates": 0,
+                "deleted": 0,
+                "promoted": 0,
+                "undecided": 0,
+                "skipped": False,
+                "elapsed_ms": 0,
+                "error": "",
+            }
+            return False
+        async with self._run_lock:
+            return await self._run_sleep()
+
+    async def _run_sleep(self) -> bool:
         deepmind = self.deepmind
+        start_time = time.time()
         if not deepmind.is_enabled():
+            self._finish("disabled", start_time, message="记忆系统未启用")
             return False
         if deepmind.memory_system is None:
             deepmind.logger.error("[睡眠] 失败（记忆系统不可用）")
+            self._finish("unavailable", start_time, message="记忆系统不可用")
             return False
 
-        start_time = time.time()
+        recycle_result: dict[str, Any] | None = None
         try:
             deepmind.logger.debug("[睡眠] 阶段=前置维护 开始")
             await self.maintenance_service.run_pre_consolidate()
@@ -48,11 +94,37 @@ class DeepMindSleepService:
             deepmind.logger.debug("[睡眠] 阶段=后置维护 完成")
 
             await self._record_sleep_trace(recycle_result, start_time)
+            status = "skipped" if recycle_result.get("skipped") else "success"
+            self._finish(status, start_time, recycle_result=recycle_result)
             return True
         except Exception as e:
             elapsed_time = time.time() - start_time
             deepmind.logger.error(f"记忆巩固失败（耗时 {elapsed_time:.2f} 秒）: {e}", exc_info=True)
+            self._finish("failed", start_time, recycle_result=recycle_result, error=str(e))
             return False
+
+    def _finish(
+        self,
+        status: str,
+        start_time: float,
+        *,
+        recycle_result: dict[str, Any] | None = None,
+        error: str = "",
+        message: str = "",
+    ) -> None:
+        rec = recycle_result or {}
+        self.last_result = {
+            "status": status,
+            "ok": status in {"success", "skipped"},
+            "message": message,
+            "candidates": int(rec.get("candidates", 0) or 0),
+            "deleted": int(rec.get("deleted", 0) or 0),
+            "promoted": int(rec.get("promoted", 0) or 0),
+            "undecided": int(rec.get("undecided", 0) or 0),
+            "skipped": bool(rec.get("skipped", False)),
+            "elapsed_ms": int((time.time() - start_time) * 1000),
+            "error": error or str(rec.get("error", "") or ""),
+        }
 
     async def _recycle_memories(self) -> dict[str, Any]:
         """衰减 -> 取候选 -> 审查 -> 应用裁决。审查失败时整批跳过。"""
