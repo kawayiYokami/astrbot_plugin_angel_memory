@@ -1,8 +1,9 @@
 """睡眠淘汰审查的分批规划。
 
 把强度归零的候选按向量相似度聚成簇，再把簇装箱成每批不超过上限的批次：
-同一条内容不会被切散到两批里，各批的提示词体积也压到单次调用能跑完的量。
-没有向量的候选按孤点处理，一条一簇，随装箱填进各批。
+同一条内容尽量落在同一批里（只有单簇超过批上限时才会切开），各批的提示词
+体积也压到单次调用能跑完的量。没有向量的候选按孤点处理，一条一簇，随装箱
+填进各批。
 """
 
 from __future__ import annotations
@@ -12,7 +13,7 @@ from typing import Any
 
 import numpy as np
 
-# 聚类阈值：同一簇内两两相似度不低于它（量化后的余弦相似度）
+# 聚类阈值：与种子向量的余弦相似度不低于它才进同一簇（量化后的余弦相似度）
 CLUSTER_THRESHOLD = 0.75
 
 
@@ -40,7 +41,11 @@ def plan_review_batches(
         if raw is None:
             missing.append(index)
             continue
-        vec = np.asarray(raw, dtype=np.float32).reshape(-1)
+        try:
+            vec = np.asarray(raw, dtype=np.float32).reshape(-1)
+        except (TypeError, ValueError):
+            missing.append(index)
+            continue
         if vec.size == 0 or not np.all(np.isfinite(vec)) or not vec.any():
             missing.append(index)
             continue

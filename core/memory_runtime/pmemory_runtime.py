@@ -307,7 +307,12 @@ class PMemoryMemoryRuntime(MemoryRuntime):
         except Exception:
             logger.warning("[睡眠] 读取候选向量失败，按顺序分批", exc_info=True)
             return {}
-        by_number = {int(row["id"]): row["vector"] for row in rows}
+        by_number: dict[int, list[float]] = {}
+        for row in rows or []:
+            try:
+                by_number[int(row["id"])] = row["vector"]
+            except (TypeError, ValueError, KeyError):
+                continue
         return {text: by_number[number] for text, number in pairs if number in by_number}
 
     async def apply_retirement_decisions(
@@ -326,7 +331,7 @@ class PMemoryMemoryRuntime(MemoryRuntime):
             for record in self._decay_candidates
             if str(record.get("id")) not in {str(i) for i in delete_ids + keep_ids}
         ]
-        return {"deleted": deleted, "kept": kept}
+        return {"deleted": deleted, "promoted": kept}
 
     def shutdown(self) -> None:
         return None

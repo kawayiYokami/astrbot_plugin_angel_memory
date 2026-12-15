@@ -214,6 +214,20 @@ class DeepMindSleepService:
             except RetirementReviewError as e:
                 failed += 1
                 errors.append(str(e))
+                if e.prompt:
+                    prompts.append(e.prompt)
+                if e.response:
+                    responses.append(e.response)
+                system_prompt = e.system_prompt or system_prompt
+                deepmind.logger.error(
+                    f"[淘汰审查] 失败 批={index}/{len(batches)} 候选数={len(batch)} "
+                    f"本批跳过，不删除该批任何记忆 异常={e}",
+                    exc_info=True,
+                )
+                continue
+            except Exception as e:
+                failed += 1
+                errors.append(str(e))
                 deepmind.logger.error(
                     f"[淘汰审查] 失败 批={index}/{len(batches)} 候选数={len(batch)} "
                     f"本批跳过，不删除该批任何记忆 异常={e}",
@@ -222,13 +236,23 @@ class DeepMindSleepService:
                 continue
 
             delete_ids, keep_ids, batch_undecided = self._split_decisions(batch, outcome.decisions)
-            applied = await deepmind.memory_system.apply_retirement_decisions(delete_ids, keep_ids)
-            deleted += int(applied.get("deleted", 0) or 0)
-            promoted += int(applied.get("promoted", 0) or 0)
-            undecided += len(batch_undecided)
             prompts.append(outcome.prompt)
             responses.append(outcome.response)
             system_prompt = outcome.system_prompt or system_prompt
+            try:
+                applied = await deepmind.memory_system.apply_retirement_decisions(delete_ids, keep_ids)
+            except Exception as e:
+                failed += 1
+                errors.append(str(e))
+                deepmind.logger.error(
+                    f"[淘汰审查] 失败 批={index}/{len(batches)} 裁决落地失败 "
+                    f"判删={len(delete_ids)} 判留={len(keep_ids)} 异常={e}",
+                    exc_info=True,
+                )
+                continue
+            deleted += int(applied.get("deleted", 0) or 0)
+            promoted += int(applied.get("promoted", 0) or 0)
+            undecided += len(batch_undecided)
             deepmind.logger.info(
                 f"[淘汰审查] 批={index}/{len(batches)} 候选数={len(batch)} "
                 f"判删={len(delete_ids)} 判留={len(keep_ids)} 悬而不决={len(batch_undecided)}"
@@ -319,6 +343,8 @@ class DeepMindSleepService:
                         "promoted": int(recycle_result.get("promoted", 0) or 0),
                         "undecided": int(recycle_result.get("undecided", 0) or 0),
                         "review_skipped": bool(recycle_result.get("skipped", False)),
+                        "batches": int(recycle_result.get("batches", 0) or 0),
+                        "failed_batches": int(recycle_result.get("failed_batches", 0) or 0),
                         "review_cost_ms": int(recycle_result.get("cost_ms", 0) or 0),
                         "sleep_cost_ms": int((time.time() - start_time) * 1000),
                     },

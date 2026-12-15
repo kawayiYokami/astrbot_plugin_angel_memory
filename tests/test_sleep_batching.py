@@ -82,3 +82,12 @@ def test_plan_is_deterministic():
     second = [[m.id for m in batch] for batch in plan_review_batches(memories, vectors, batch_size=3)]
 
     assert first == second
+
+
+def test_malformed_vectors_treated_as_singletons():
+    memories = [_memory("a"), _memory("b")]
+    vectors = {"a": ["oops"], "b": [1.0, 0.0]}
+
+    batches = plan_review_batches(memories, vectors, batch_size=2)
+
+    assert sorted(m.id for batch in batches for m in batch) == ["a", "b"]

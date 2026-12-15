@@ -40,3 +40,31 @@ def test_domain_for_path_groups_by_first_level_directory(tmp_path):
 
     assert NoteIndexService.domain_for_path(note, raw) == "gi"
     assert NoteIndexService.domain_for_path(tmp_path / "别处" / "x.md", raw) is None
+
+
+def test_get_vectors_maps_ids_and_skips_missing():
+    import asyncio
+
+    from astrbot_plugin_angel_memory.core.memory_runtime.pmemory_runtime import (
+        PMemoryMemoryRuntime,
+    )
+
+    class _Store:
+        def __init__(self):
+            self.asked = None
+
+        def vectors(self, ids):
+            self.asked = list(ids)
+            return [
+                {"id": 12, "vector": [0.5, 0.5]},
+                {"id": "bad"},
+                {"id": 99, "vector": [1.0]},
+            ]
+
+    store = _Store()
+    runtime = PMemoryMemoryRuntime(store)
+
+    got = asyncio.run(runtime.get_vectors(["12", "13", "not-a-number"]))
+
+    assert store.asked == [12, 13]
+    assert got == {"12": [0.5, 0.5]}

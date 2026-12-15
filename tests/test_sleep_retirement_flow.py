@@ -285,6 +285,52 @@ def test_all_batches_failed_marks_skipped():
     assert memory_system.applied == []
 
 
+def test_failed_batch_keeps_prompt_for_trace():
+    memory_system = _FakeMemorySystem([_memory("mem-0"), _memory("mem-1"), _memory("mem-2")])
+    deepmind = _FakeDeepMind(memory_system, _FlakyProvider("判断-mem-0"))
+    service = DeepMindSleepService(deepmind)
+    service.REVIEW_BATCH_SIZE = 2
+
+    result = asyncio.run(service._recycle_memories())
+
+    assert "判断-mem-0" in result["prompt"]
+    assert "判断-mem-2" in result["prompt"]
+    assert result["error"]
+
+
+class _FlakyApplyMemorySystem(_FakeMemorySystem):
+    """裁决里出现 fail_marker 时 apply 抛错，模拟本地存储写入失败。"""
+
+    def __init__(self, candidates, fail_marker: str):
+        super().__init__(candidates)
+        self.fail_marker = fail_marker
+
+    async def apply_retirement_decisions(self, delete_ids, keep_ids):
+        if any(self.fail_marker in memory_id for memory_id in list(delete_ids) + list(keep_ids)):
+            raise RuntimeError("storage write failed")
+        return await super().apply_retirement_decisions(delete_ids, keep_ids)
+
+
+def test_apply_failure_does_not_block_the_rest():
+    memory_system = _FlakyApplyMemorySystem(
+        [_memory("mem-0"), _memory("mem-1"), _memory("mem-2")],
+        "mem-0",
+    )
+    deepmind = _FakeDeepMind(
+        memory_system,
+        _FakeProvider(_verdict_responder(["delete", "delete", "delete"])),
+    )
+    service = DeepMindSleepService(deepmind)
+    service.REVIEW_BATCH_SIZE = 2
+
+    result = asyncio.run(service._recycle_memories())
+
+    assert result["batches"] == 2
+    assert result["failed_batches"] == 1
+    assert result["skipped"] is False
+    assert result["deleted"] == 1
+
+
 def test_manual_trigger_rejected_while_already_running():
     memory_system = _FakeMemorySystem([_memory("mem-0")])
     deepmind = _FakeDeepMind(memory_system, _FakeProvider(_verdict_responder(["delete"])))
