@@ -11,7 +11,7 @@ All notable changes to this plugin will be documented in this file.
 - **按向量聚类再装箱**：`core/services/sleep_batching.py` 的 `plan_review_batches`，0.75 相似度阈值贪心聚类，大簇优先首次适配装箱，同簇尽量同批，每批不超过 `review_batch_size` 条；缺向量、零向量、维度不一致按孤点处理。生产库 1,559 条候选聚成 980 簇、装成 39 批，每批提示词中位约 5,600 字符。
 - **配置项 `sleep_retirement.review_batch_size`**：每批送审条数，默认 `40`，取值钳到 `1~200`。
 - **按 id 读向量接口**：`MemoryRuntime.get_vectors`，底层用 p-memory 新增的 `embeddings.vectors`；没装到 0.4.3、没有向量、读不到时都不报错，退回按顺序分批。
-- **依赖**：`p-memory>=0.4.0` 不变。0.4.3 起提供 `embeddings.vectors`，装了就走向量聚类，没装照样分批。
+- **依赖**：`p-memory>=0.4.3`。0.4.3 起提供 `embeddings.vectors`，装了就走向量聚类；运行时没装到 0.4.3 也不报错，退回按顺序分批。
 
 ### Fixed
 - 修正两处早已过期的提示词格式断言：`tests/test_memory_retirement_reviewer.py` 的候选字段断言与 `tests/test_sleep_retirement_flow.py` 的编号正则仍在按反引号编号匹配，现行清单格式是 `- id:xxx` 与换行「理由：」。
