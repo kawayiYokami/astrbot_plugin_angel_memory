@@ -68,3 +68,19 @@ def test_get_vectors_maps_ids_and_skips_missing():
 
     assert store.asked == [12, 13]
     assert got == {"12": [0.5, 0.5]}
+
+
+def test_memory_store_vectors_tolerates_old_library():
+    from astrbot_plugin_angel_memory.pmemory.memory import MemoryStore
+
+    class _Embeddings:
+        pass
+
+    class _Kb:
+        embeddings = _Embeddings()
+
+    class _Store:
+        space_id = "angel-x-1024"
+        kb = _Kb()
+
+    assert MemoryStore(store=_Store()).vectors([1, 2]) == []

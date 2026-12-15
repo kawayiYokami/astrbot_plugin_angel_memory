@@ -305,7 +305,7 @@ class PMemoryMemoryRuntime(MemoryRuntime):
         try:
             rows = await asyncio.to_thread(self._store.vectors, [number for _, number in pairs])
         except Exception:
-            logger.warning("[睡眠] 读取候选向量失败，按顺序分批", exc_info=True)
+            logger.info("[睡眠] 读不到候选向量，按顺序分批")
             return {}
         by_number: dict[int, list[float]] = {}
         for row in rows or []:

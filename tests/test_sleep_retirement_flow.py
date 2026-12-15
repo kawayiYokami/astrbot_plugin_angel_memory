@@ -331,6 +331,32 @@ def test_apply_failure_does_not_block_the_rest():
     assert result["deleted"] == 1
 
 
+class _BrokenVectorMemorySystem(_FakeMemorySystem):
+    """读向量抛错（例如旧版 p-memory 没有该接口），分批仍要照跑。"""
+
+    async def get_vectors(self, memory_ids):
+        raise RuntimeError("p-memory too old")
+
+
+def test_vector_read_failure_falls_back_to_order_batching():
+    memory_system = _BrokenVectorMemorySystem(
+        [_memory("mem-0"), _memory("mem-1"), _memory("mem-2")],
+    )
+    deepmind = _FakeDeepMind(
+        memory_system,
+        _FakeProvider(_verdict_responder(["delete", "delete", "delete"])),
+    )
+    service = DeepMindSleepService(deepmind)
+    service.REVIEW_BATCH_SIZE = 2
+
+    result = asyncio.run(service._recycle_memories())
+
+    assert result["batches"] == 2
+    assert result["failed_batches"] == 0
+    assert result["deleted"] == 3
+    assert result["error"] == ""
+
+
 def test_manual_trigger_rejected_while_already_running():
     memory_system = _FakeMemorySystem([_memory("mem-0")])
     deepmind = _FakeDeepMind(memory_system, _FakeProvider(_verdict_responder(["delete"])))

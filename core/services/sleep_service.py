@@ -79,7 +79,7 @@ class DeepMindSleepService:
         return max(self.MIN_REVIEW_BATCH_SIZE, min(self.MAX_REVIEW_BATCH_SIZE, value))
 
     async def _load_candidate_vectors(self, candidates: Sequence[BaseMemory]) -> dict[str, list[float]]:
-        """取候选的向量用于分批聚类；取不到就退回按顺序分批。"""
+        """取候选的向量用于分批聚类；取不到就退回按顺序分批，不报错。"""
         getter = getattr(self.deepmind.memory_system, "get_vectors", None)
         if not callable(getter):
             return {}
@@ -87,7 +87,7 @@ class DeepMindSleepService:
         try:
             vectors = await getter([memory_id for memory_id in memory_ids if memory_id])
         except Exception:
-            self.deepmind.logger.warning("[淘汰审查] 读取候选向量失败，按顺序分批", exc_info=True)
+            self.deepmind.logger.info("[淘汰审查] 读不到候选向量，按顺序分批")
             return {}
         return dict(vectors or {})
 
