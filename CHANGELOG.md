@@ -2,6 +2,20 @@
 
 All notable changes to this plugin will be documented in this file.
 
+## [3.4.0] - 2026-12-15
+
+淘汰审查不再把全部候选塞进一次请求。候选按向量相似度聚类后装箱成每批不超过 40 条，逐批送审、逐批落账，单批失败只跳过该批。
+
+### Added
+- **淘汰审查分批送审**（#98）：候选多时单次提示词能到二十多万字符，慢模型必然超时、整批作废。`_recycle_memories` 改为逐批 `review` 与 `apply_retirement_decisions`，单批失败只跳过该批，其余批照常落地：审查失败的批不删任何记忆，删除落盘失败的批没有删成，判留单条永久化失败只跳过那一条。全部批失败才标记 `skipped`。`last_result` 新增 `batches` 与 `failed_batches`，每批提示词与响应带 `[批 i/n]` 前缀，失败批留 `（无响应）` 占位。`core/services/sleep_service.py`
+- **按向量聚类再装箱**：`core/services/sleep_batching.py` 的 `plan_review_batches`，0.75 相似度阈值贪心聚类，大簇优先首次适配装箱，同簇尽量同批，每批不超过 `review_batch_size` 条；缺向量、零向量、维度不一致按孤点处理。生产库 1,559 条候选聚成 980 簇、装成 39 批，每批提示词中位约 5,600 字符。
+- **配置项 `sleep_retirement.review_batch_size`**：每批送审条数，默认 `40`，取值钳到 `1~200`。
+- **按 id 读向量接口**：`MemoryRuntime.get_vectors`，底层用 p-memory 新增的 `embeddings.vectors`；没装到 0.4.3、没有向量、读不到时都不报错，退回按顺序分批。
+- **依赖**：`p-memory>=0.4.3`。0.4.3 起提供 `embeddings.vectors`，装了就走向量聚类；运行时没装到 0.4.3 也不报错，退回按顺序分批。
+
+### Fixed
+- 修正两处早已过期的提示词格式断言：`tests/test_memory_retirement_reviewer.py` 的候选字段断言与 `tests/test_sleep_retirement_flow.py` 的编号正则仍在按反引号编号匹配，现行清单格式是 `- id:xxx` 与换行「理由：」。
+
 ## [3.3.0] - 2026-12-03
 
 凌晨那次整理不再一刀切。审查超时从写死的 120 秒改成可配、默认十分钟，维护页多了一个「立即整理」，整理结果也能说清「跑完了但备份没成」。

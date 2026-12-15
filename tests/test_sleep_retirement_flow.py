@@ -83,7 +83,7 @@ from astrbot_plugin_angel_memory.llm_memory.models.data_models import (
     MemoryType,
 )
 
-_SHORT_ID_PATTERN = re.compile(r"- id: `([^`]+)`")
+_SHORT_ID_PATTERN = re.compile(r"- id:(m\d+-\S+)")
 
 
 class _FakeProvider:
@@ -111,6 +111,7 @@ class _FakeMemorySystem:
         self.decay_calls = 0
         self.list_calls = 0
         self.applied = []
+        self.vectors = {}
 
     async def decay_tier0_memories(self):
         self.decay_calls += 1
@@ -119,6 +120,9 @@ class _FakeMemorySystem:
     async def list_retirement_candidates(self):
         self.list_calls += 1
         return list(self.candidates)
+
+    async def get_vectors(self, memory_ids):
+        return {mid: self.vectors[mid] for mid in memory_ids if mid in self.vectors}
 
     async def apply_retirement_decisions(self, delete_ids, keep_ids):
         self.applied.append((list(delete_ids), list(keep_ids)))
@@ -234,6 +238,125 @@ def test_empty_response_skips_whole_batch():
 
     assert memory_system.applied == []
     assert result["skipped"] is True
+
+
+class _FlakyProvider:
+    """含 fail_marker 的批抛错，其余批整批判 delete。"""
+
+    def __init__(self, fail_marker: str):
+        self.fail_marker = fail_marker
+        self.calls = 0
+
+    async def text_chat(self, prompt: str, system_prompt: str | None = None):
+        self.calls += 1
+        if self.fail_marker in prompt:
+            raise RuntimeError("boom")
+        ids = re.findall(r"- id:(m\d+-\S+)", prompt)
+        decisions = [{"id": short_id, "verdict": "delete"} for short_id in ids]
+        return SimpleNamespace(completion_text=json.dumps({"decisions": decisions}, ensure_ascii=False))
+
+
+def test_one_failed_batch_does_not_block_the_rest():
+    memory_system = _FakeMemorySystem([_memory("mem-0"), _memory("mem-1"), _memory("mem-2")])
+    deepmind = _FakeDeepMind(memory_system, _FlakyProvider("判断-mem-0"))
+    service = DeepMindSleepService(deepmind)
+    service.REVIEW_BATCH_SIZE = 2
+
+    result = asyncio.run(service._recycle_memories())
+
+    assert result["batches"] == 2
+    assert result["failed_batches"] == 1
+    assert result["skipped"] is False
+    assert result["deleted"] == 1
+    assert memory_system.applied == [(["mem-2"], [])]
+
+
+def test_all_batches_failed_marks_skipped():
+    memory_system = _FakeMemorySystem([_memory("mem-0"), _memory("mem-1"), _memory("mem-2")])
+    deepmind = _FakeDeepMind(memory_system, _FlakyProvider("判断-"))
+    service = DeepMindSleepService(deepmind)
+    service.REVIEW_BATCH_SIZE = 2
+
+    result = asyncio.run(service._recycle_memories())
+
+    assert result["batches"] == 2
+    assert result["failed_batches"] == 2
+    assert result["skipped"] is True
+    assert memory_system.applied == []
+
+
+def test_failed_batch_keeps_prompt_for_trace():
+    memory_system = _FakeMemorySystem([_memory("mem-0"), _memory("mem-1"), _memory("mem-2")])
+    deepmind = _FakeDeepMind(memory_system, _FlakyProvider("判断-mem-0"))
+    service = DeepMindSleepService(deepmind)
+    service.REVIEW_BATCH_SIZE = 2
+
+    result = asyncio.run(service._recycle_memories())
+
+    assert "判断-mem-0" in result["prompt"]
+    assert "判断-mem-2" in result["prompt"]
+    assert "[批 1/2]" in result["prompt"]
+    assert "（无响应）" in result["response"]
+    assert result["error"]
+
+
+class _FlakyApplyMemorySystem(_FakeMemorySystem):
+    """裁决里出现 fail_marker 时 apply 抛错，模拟本地存储写入失败。"""
+
+    def __init__(self, candidates, fail_marker: str):
+        super().__init__(candidates)
+        self.fail_marker = fail_marker
+
+    async def apply_retirement_decisions(self, delete_ids, keep_ids):
+        if any(self.fail_marker in memory_id for memory_id in list(delete_ids) + list(keep_ids)):
+            raise RuntimeError("storage write failed")
+        return await super().apply_retirement_decisions(delete_ids, keep_ids)
+
+
+def test_apply_failure_does_not_block_the_rest():
+    memory_system = _FlakyApplyMemorySystem(
+        [_memory("mem-0"), _memory("mem-1"), _memory("mem-2")],
+        "mem-0",
+    )
+    deepmind = _FakeDeepMind(
+        memory_system,
+        _FakeProvider(_verdict_responder(["delete", "delete", "delete"])),
+    )
+    service = DeepMindSleepService(deepmind)
+    service.REVIEW_BATCH_SIZE = 2
+
+    result = asyncio.run(service._recycle_memories())
+
+    assert result["batches"] == 2
+    assert result["failed_batches"] == 1
+    assert result["skipped"] is False
+    assert result["deleted"] == 1
+
+
+class _BrokenVectorMemorySystem(_FakeMemorySystem):
+    """读向量抛错（例如旧版 p-memory 没有该接口），分批仍要照跑。"""
+
+    async def get_vectors(self, memory_ids):
+        raise RuntimeError("p-memory too old")
+
+
+def test_vector_read_failure_falls_back_to_order_batching():
+    memory_system = _BrokenVectorMemorySystem(
+        [_memory("mem-0"), _memory("mem-1"), _memory("mem-2")],
+    )
+    deepmind = _FakeDeepMind(
+        memory_system,
+        _FakeProvider(_verdict_responder(["delete", "delete", "delete"])),
+    )
+    service = DeepMindSleepService(deepmind)
+    service.REVIEW_BATCH_SIZE = 2
+
+    result = asyncio.run(service._recycle_memories())
+
+    assert result["batches"] == 2
+    assert result["failed_batches"] == 0
+    assert result["deleted"] == 3
+    assert result["error"] == ""
 
 
 def test_manual_trigger_rejected_while_already_running():

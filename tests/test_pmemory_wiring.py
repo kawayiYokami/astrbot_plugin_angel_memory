@@ -40,3 +40,70 @@ def test_domain_for_path_groups_by_first_level_directory(tmp_path):
 
     assert NoteIndexService.domain_for_path(note, raw) == "gi"
     assert NoteIndexService.domain_for_path(tmp_path / "别处" / "x.md", raw) is None
+
+
+def test_get_vectors_maps_ids_and_skips_missing():
+    import asyncio
+
+    from astrbot_plugin_angel_memory.core.memory_runtime.pmemory_runtime import (
+        PMemoryMemoryRuntime,
+    )
+
+    class _Store:
+        def __init__(self):
+            self.asked = None
+
+        def vectors(self, ids):
+            self.asked = list(ids)
+            return [
+                {"id": 12, "vector": [0.5, 0.5]},
+                {"id": "bad"},
+                {"id": 99, "vector": [1.0]},
+            ]
+
+    store = _Store()
+    runtime = PMemoryMemoryRuntime(store)
+
+    got = asyncio.run(runtime.get_vectors(["12", "13", "not-a-number"]))
+
+    assert store.asked == [12, 13]
+    assert got == {"12": [0.5, 0.5]}
+
+
+def test_memory_store_vectors_tolerates_old_library():
+    from astrbot_plugin_angel_memory.pmemory.memory import MemoryStore
+
+    class _Embeddings:
+        pass
+
+    class _Kb:
+        embeddings = _Embeddings()
+
+    class _Store:
+        space_id = "angel-x-1024"
+        kb = _Kb()
+
+    assert MemoryStore(store=_Store()).vectors([1, 2]) == []
+
+
+def test_apply_retirement_decisions_skips_failed_pin():
+    import asyncio
+
+    from astrbot_plugin_angel_memory.core.memory_runtime.pmemory_runtime import (
+        PMemoryMemoryRuntime,
+    )
+
+    class _Store:
+        def delete(self, ids):
+            return len(ids)
+
+        def pin(self, memory_id):
+            if memory_id == "2":
+                raise RuntimeError("pin failed")
+            return True
+
+    runtime = PMemoryMemoryRuntime(_Store())
+
+    got = asyncio.run(runtime.apply_retirement_decisions(["1"], ["2", "3"]))
+
+    assert got == {"deleted": 1, "promoted": 1}

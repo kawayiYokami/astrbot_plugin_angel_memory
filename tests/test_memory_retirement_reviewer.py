@@ -154,9 +154,8 @@ def test_prompt_contains_candidate_fields():
     outcome = asyncio.run(_reviewer(provider).review([_memory("mem-0", judgment="我的外貌是银色长发")]))
 
     assert "我的外貌是银色长发" in outcome.prompt
-    assert f"`{_short(0)}`" in outcome.prompt
-    assert "`外貌`" in outcome.prompt
-    assert "`依据内容`" in outcome.prompt
+    assert f"- id:{_short(0)}" in outcome.prompt
+    assert "理由：依据内容" in outcome.prompt
 
 
 def test_repeated_example_json_does_not_map_to_real_candidate():
@@ -225,12 +224,8 @@ def test_timeout_reads_configured_value():
 
 
 def test_timeout_clamps_to_allowed_range():
-    low = MemoryRetirementReviewer(
-        context=_FakeContext(None), provider_id="p", timeout_provider=lambda: 30
-    )
-    high = MemoryRetirementReviewer(
-        context=_FakeContext(None), provider_id="p", timeout_provider=lambda: 99999
-    )
+    low = MemoryRetirementReviewer(context=_FakeContext(None), provider_id="p", timeout_provider=lambda: 30)
+    high = MemoryRetirementReviewer(context=_FakeContext(None), provider_id="p", timeout_provider=lambda: 99999)
 
     assert low.resolve_timeout_seconds() == 60.0
     assert high.resolve_timeout_seconds() == 3600.0

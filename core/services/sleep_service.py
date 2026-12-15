@@ -10,11 +10,17 @@ from ...llm_memory.service.memory_retirement_reviewer import (
     MemoryRetirementReviewer,
     RetirementReviewError,
 )
+from .sleep_batching import plan_review_batches
 from .sleep_maintenance_service import SleepMaintenanceService
 
 
 class DeepMindSleepService:
     """DeepMind 的睡眠巩固职责。"""
+
+    # 每批送审的候选条数：默认值与上下限
+    REVIEW_BATCH_SIZE = 40
+    MIN_REVIEW_BATCH_SIZE = 1
+    MAX_REVIEW_BATCH_SIZE = 200
 
     def __init__(self, deepmind):
         self.deepmind = deepmind
@@ -47,6 +53,44 @@ class DeepMindSleepService:
                 return group.get("review_timeout_seconds")
         return default
 
+    def _read_review_batch_size(self) -> int:
+        """现读每批审查条数 sleep_retirement.review_batch_size，钳到合法区间。"""
+        deepmind = self.deepmind
+        default = self.REVIEW_BATCH_SIZE
+        raw: Any = None
+        reader = getattr(deepmind, "_read_group_value", None)
+        if callable(reader):
+            raw = reader("sleep_retirement", "review_batch_size", default)
+        else:
+            plugin_context = getattr(deepmind, "plugin_context", None)
+            if plugin_context is not None:
+                try:
+                    group = plugin_context.get_config("sleep_retirement", {}) or {}
+                except Exception:
+                    group = {}
+                if isinstance(group, dict) and "review_batch_size" in group:
+                    raw = group.get("review_batch_size")
+        if raw is None:
+            return default
+        try:
+            value = int(raw)
+        except (TypeError, ValueError):
+            return default
+        return max(self.MIN_REVIEW_BATCH_SIZE, min(self.MAX_REVIEW_BATCH_SIZE, value))
+
+    async def _load_candidate_vectors(self, candidates: Sequence[BaseMemory]) -> dict[str, list[float]]:
+        """取候选的向量用于分批聚类；取不到就退回按顺序分批，不报错。"""
+        getter = getattr(self.deepmind.memory_system, "get_vectors", None)
+        if not callable(getter):
+            return {}
+        memory_ids = [str(getattr(memory, "id", "") or "") for memory in candidates]
+        try:
+            vectors = await getter([memory_id for memory_id in memory_ids if memory_id])
+        except Exception:
+            self.deepmind.logger.info("[淘汰审查] 读不到候选向量，按顺序分批")
+            return {}
+        return dict(vectors or {})
+
     async def sleep(self) -> bool:
         """睡眠整理统一入口；正在整理时直接拒绝，不并发执行。"""
         if self._run_lock.locked():
@@ -60,6 +104,8 @@ class DeepMindSleepService:
                 "promoted": 0,
                 "undecided": 0,
                 "skipped": False,
+                "failed_batches": 0,
+                "batches": 0,
                 "elapsed_ms": 0,
                 "error": "",
                 "warning": "",
@@ -128,13 +174,15 @@ class DeepMindSleepService:
             "promoted": int(rec.get("promoted", 0) or 0),
             "undecided": int(rec.get("undecided", 0) or 0),
             "skipped": bool(rec.get("skipped", False)),
+            "failed_batches": int(rec.get("failed_batches", 0) or 0),
+            "batches": int(rec.get("batches", 0) or 0),
             "elapsed_ms": int((time.time() - start_time) * 1000),
             "error": error or str(rec.get("error", "") or ""),
             "warning": warning,
         }
 
     async def _recycle_memories(self) -> dict[str, Any]:
-        """衰减 -> 取候选 -> 审查 -> 应用裁决。审查失败时整批跳过。"""
+        """衰减 -> 取候选 -> 按批审查 -> 应用裁决。单批失败只跳过该批，其余批照常落地。"""
         deepmind = self.deepmind
         await deepmind.memory_system.decay_tier0_memories()
 
@@ -143,47 +191,95 @@ class DeepMindSleepService:
             deepmind.logger.info("[淘汰审查] 跳过（无候选）")
             return self._empty_recycle_result()
 
-        deepmind.logger.debug(f"[淘汰审查] 开始 候选数={len(candidates)}")
-        review_start = time.time()
-        try:
-            outcome = await self.reviewer.review(candidates)
-        except RetirementReviewError as e:
-            cost_ms = int((time.time() - review_start) * 1000)
-            deepmind.logger.error(
-                f"[淘汰审查] 失败 候选数={len(candidates)} 本次整批跳过，不删除任何记忆 耗时毫秒={cost_ms} 异常={e}",
-                exc_info=True,
-            )
-            return {
-                "candidates": len(candidates),
-                "deleted": 0,
-                "promoted": 0,
-                "undecided": 0,
-                "skipped": True,
-                "cost_ms": cost_ms,
-                "prompt": e.prompt,
-                "system_prompt": e.system_prompt,
-                "response": e.response,
-                "error": str(e),
-            }
+        vectors = await self._load_candidate_vectors(candidates)
+        batches = plan_review_batches(
+            candidates,
+            vectors,
+            batch_size=self._read_review_batch_size(),
+        )
+        deepmind.logger.debug(f"[淘汰审查] 开始 候选数={len(candidates)} 批数={len(batches)}")
 
-        delete_ids, keep_ids, undecided = self._split_decisions(candidates, outcome.decisions)
-        result = await deepmind.memory_system.apply_retirement_decisions(delete_ids, keep_ids)
+        review_start = time.time()
+        deleted = 0
+        promoted = 0
+        undecided = 0
+        failed = 0
+        errors: list[str] = []
+        prompts: list[str] = []
+        responses: list[str] = []
+        system_prompt = ""
+        for index, batch in enumerate(batches, start=1):
+            label = f"[批 {index}/{len(batches)}]"
+            try:
+                outcome = await self.reviewer.review(batch)
+            except RetirementReviewError as e:
+                failed += 1
+                errors.append(f"{label} {e}")
+                if e.prompt:
+                    prompts.append(f"{label}\n{e.prompt}")
+                if e.response:
+                    responses.append(f"{label}\n{e.response}")
+                else:
+                    responses.append(f"{label}\n（无响应）")
+                system_prompt = e.system_prompt or system_prompt
+                deepmind.logger.error(
+                    f"[淘汰审查] 失败 批={index}/{len(batches)} 候选数={len(batch)} "
+                    f"本批跳过，不删除该批任何记忆 异常={e}",
+                    exc_info=True,
+                )
+                continue
+            except Exception as e:
+                failed += 1
+                errors.append(f"{label} {e}")
+                responses.append(f"{label}\n（无响应）")
+                deepmind.logger.error(
+                    f"[淘汰审查] 失败 批={index}/{len(batches)} 候选数={len(batch)} "
+                    f"本批跳过，不删除该批任何记忆 异常={e}",
+                    exc_info=True,
+                )
+                continue
+
+            delete_ids, keep_ids, batch_undecided = self._split_decisions(batch, outcome.decisions)
+            prompts.append(f"{label}\n{outcome.prompt}")
+            responses.append(f"{label}\n{outcome.response}")
+            system_prompt = outcome.system_prompt or system_prompt
+            try:
+                applied = await deepmind.memory_system.apply_retirement_decisions(delete_ids, keep_ids)
+            except Exception as e:
+                failed += 1
+                errors.append(f"{label} {e}")
+                deepmind.logger.error(
+                    f"[淘汰审查] 失败 批={index}/{len(batches)} 裁决落地失败 "
+                    f"判删={len(delete_ids)} 判留={len(keep_ids)} 异常={e}",
+                    exc_info=True,
+                )
+                continue
+            deleted += int(applied.get("deleted", 0) or 0)
+            promoted += int(applied.get("promoted", 0) or 0)
+            undecided += len(batch_undecided)
+            deepmind.logger.info(
+                f"[淘汰审查] 批={index}/{len(batches)} 候选数={len(batch)} "
+                f"判删={len(delete_ids)} 判留={len(keep_ids)} 悬而不决={len(batch_undecided)}"
+            )
+
         cost_ms = int((time.time() - review_start) * 1000)
         deepmind.logger.info(
-            f"[淘汰审查] 完成 候选数={len(candidates)} 判删={len(delete_ids)} "
-            f"判留={len(keep_ids)} 悬而不决={len(undecided)} 耗时毫秒={cost_ms}"
+            f"[淘汰审查] 完成 候选数={len(candidates)} 批数={len(batches)} 失败批={failed} "
+            f"判删={deleted} 判留={promoted} 悬而不决={undecided} 耗时毫秒={cost_ms}"
         )
         return {
             "candidates": len(candidates),
-            "deleted": int(result.get("deleted", 0) or 0),
-            "promoted": int(result.get("promoted", 0) or 0),
-            "undecided": len(undecided),
-            "skipped": False,
+            "deleted": deleted,
+            "promoted": promoted,
+            "undecided": undecided,
+            "skipped": failed == len(batches),
+            "failed_batches": failed,
+            "batches": len(batches),
             "cost_ms": cost_ms,
-            "prompt": outcome.prompt,
-            "system_prompt": outcome.system_prompt,
-            "response": outcome.response,
-            "error": "",
+            "prompt": "\n\n".join(prompts),
+            "system_prompt": system_prompt,
+            "response": "\n\n".join(responses),
+            "error": "; ".join(errors),
         }
 
     @staticmethod
@@ -216,6 +312,8 @@ class DeepMindSleepService:
             "promoted": 0,
             "undecided": 0,
             "skipped": False,
+            "failed_batches": 0,
+            "batches": 0,
             "cost_ms": 0,
             "prompt": "",
             "system_prompt": "",
@@ -249,6 +347,8 @@ class DeepMindSleepService:
                         "promoted": int(recycle_result.get("promoted", 0) or 0),
                         "undecided": int(recycle_result.get("undecided", 0) or 0),
                         "review_skipped": bool(recycle_result.get("skipped", False)),
+                        "batches": int(recycle_result.get("batches", 0) or 0),
+                        "failed_batches": int(recycle_result.get("failed_batches", 0) or 0),
                         "review_cost_ms": int(recycle_result.get("cost_ms", 0) or 0),
                         "sleep_cost_ms": int((time.time() - start_time) * 1000),
                     },

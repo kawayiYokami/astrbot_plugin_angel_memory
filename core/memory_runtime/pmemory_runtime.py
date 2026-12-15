@@ -291,6 +291,30 @@ class PMemoryMemoryRuntime(MemoryRuntime):
         records = [record for record in self._decay_candidates if not (record.get("state") or {}).get("pinned", False)]
         return [to_base_memory(record) for record in records]
 
+    async def get_vectors(self, memory_ids: list[str]) -> dict[str, list[float]]:
+        """按记忆 id 读回已存的向量；没有向量或 id 不可用的不返回。"""
+        pairs: list[tuple[str, int]] = []
+        for memory_id in memory_ids or []:
+            text = str(memory_id or "")
+            try:
+                pairs.append((text, int(text)))
+            except (TypeError, ValueError):
+                continue
+        if not pairs:
+            return {}
+        try:
+            rows = await asyncio.to_thread(self._store.vectors, [number for _, number in pairs])
+        except Exception:
+            logger.info("[睡眠] 读不到候选向量，按顺序分批")
+            return {}
+        by_number: dict[int, list[float]] = {}
+        for row in rows or []:
+            try:
+                by_number[int(row["id"])] = row["vector"]
+            except (TypeError, ValueError, KeyError):
+                continue
+        return {text: by_number[number] for text, number in pairs if number in by_number}
+
     async def apply_retirement_decisions(
         self,
         delete_ids: list[str],
@@ -299,7 +323,11 @@ class PMemoryMemoryRuntime(MemoryRuntime):
         deleted = await asyncio.to_thread(self._store.delete, delete_ids)
         kept = 0
         for memory_id in keep_ids:
-            ok = await asyncio.to_thread(self._store.pin, memory_id)
+            try:
+                ok = await asyncio.to_thread(self._store.pin, memory_id)
+            except Exception:
+                logger.info(f"[睡眠] 永久化失败，跳过 id={memory_id}")
+                continue
             if ok:
                 kept += 1
         self._decay_candidates = [
@@ -307,7 +335,7 @@ class PMemoryMemoryRuntime(MemoryRuntime):
             for record in self._decay_candidates
             if str(record.get("id")) not in {str(i) for i in delete_ids + keep_ids}
         ]
-        return {"deleted": deleted, "kept": kept}
+        return {"deleted": deleted, "promoted": kept}
 
     def shutdown(self) -> None:
         return None
