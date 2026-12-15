@@ -323,7 +323,11 @@ class PMemoryMemoryRuntime(MemoryRuntime):
         deleted = await asyncio.to_thread(self._store.delete, delete_ids)
         kept = 0
         for memory_id in keep_ids:
-            ok = await asyncio.to_thread(self._store.pin, memory_id)
+            try:
+                ok = await asyncio.to_thread(self._store.pin, memory_id)
+            except Exception:
+                logger.info(f"[睡眠] 永久化失败，跳过 id={memory_id}")
+                continue
             if ok:
                 kept += 1
         self._decay_candidates = [

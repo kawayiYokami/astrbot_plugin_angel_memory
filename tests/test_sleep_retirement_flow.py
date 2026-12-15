@@ -295,6 +295,8 @@ def test_failed_batch_keeps_prompt_for_trace():
 
     assert "判断-mem-0" in result["prompt"]
     assert "判断-mem-2" in result["prompt"]
+    assert "[批 1/2]" in result["prompt"]
+    assert "（无响应）" in result["response"]
     assert result["error"]
 
 

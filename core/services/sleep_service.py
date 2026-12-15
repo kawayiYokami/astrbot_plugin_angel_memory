@@ -209,15 +209,18 @@ class DeepMindSleepService:
         responses: list[str] = []
         system_prompt = ""
         for index, batch in enumerate(batches, start=1):
+            label = f"[批 {index}/{len(batches)}]"
             try:
                 outcome = await self.reviewer.review(batch)
             except RetirementReviewError as e:
                 failed += 1
-                errors.append(str(e))
+                errors.append(f"{label} {e}")
                 if e.prompt:
-                    prompts.append(e.prompt)
+                    prompts.append(f"{label}\n{e.prompt}")
                 if e.response:
-                    responses.append(e.response)
+                    responses.append(f"{label}\n{e.response}")
+                else:
+                    responses.append(f"{label}\n（无响应）")
                 system_prompt = e.system_prompt or system_prompt
                 deepmind.logger.error(
                     f"[淘汰审查] 失败 批={index}/{len(batches)} 候选数={len(batch)} "
@@ -227,7 +230,8 @@ class DeepMindSleepService:
                 continue
             except Exception as e:
                 failed += 1
-                errors.append(str(e))
+                errors.append(f"{label} {e}")
+                responses.append(f"{label}\n（无响应）")
                 deepmind.logger.error(
                     f"[淘汰审查] 失败 批={index}/{len(batches)} 候选数={len(batch)} "
                     f"本批跳过，不删除该批任何记忆 异常={e}",
@@ -236,14 +240,14 @@ class DeepMindSleepService:
                 continue
 
             delete_ids, keep_ids, batch_undecided = self._split_decisions(batch, outcome.decisions)
-            prompts.append(outcome.prompt)
-            responses.append(outcome.response)
+            prompts.append(f"{label}\n{outcome.prompt}")
+            responses.append(f"{label}\n{outcome.response}")
             system_prompt = outcome.system_prompt or system_prompt
             try:
                 applied = await deepmind.memory_system.apply_retirement_decisions(delete_ids, keep_ids)
             except Exception as e:
                 failed += 1
-                errors.append(str(e))
+                errors.append(f"{label} {e}")
                 deepmind.logger.error(
                     f"[淘汰审查] 失败 批={index}/{len(batches)} 裁决落地失败 "
                     f"判删={len(delete_ids)} 判留={len(keep_ids)} 异常={e}",

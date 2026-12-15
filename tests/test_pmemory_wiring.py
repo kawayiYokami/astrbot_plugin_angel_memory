@@ -84,3 +84,26 @@ def test_memory_store_vectors_tolerates_old_library():
         kb = _Kb()
 
     assert MemoryStore(store=_Store()).vectors([1, 2]) == []
+
+
+def test_apply_retirement_decisions_skips_failed_pin():
+    import asyncio
+
+    from astrbot_plugin_angel_memory.core.memory_runtime.pmemory_runtime import (
+        PMemoryMemoryRuntime,
+    )
+
+    class _Store:
+        def delete(self, ids):
+            return len(ids)
+
+        def pin(self, memory_id):
+            if memory_id == "2":
+                raise RuntimeError("pin failed")
+            return True
+
+    runtime = PMemoryMemoryRuntime(_Store())
+
+    got = asyncio.run(runtime.apply_retirement_decisions(["1"], ["2", "3"]))
+
+    assert got == {"deleted": 1, "promoted": 1}
