@@ -59,6 +59,10 @@ class MemoryRuntime(Protocol):
         """睡眠第二步：取出强度归零、等待裁决的被动记忆。"""
         ...
 
+    async def get_vectors(self, memory_ids: list[str]) -> dict[str, list[float]]:
+        """按记忆 id 读回已存的向量；没有向量或 id 不可用的不返回。"""
+        ...
+
     async def apply_retirement_decisions(
         self,
         delete_ids: list[str],

@@ -332,20 +332,25 @@ def test_requires_pmemory_version():
         with pytest.raises(RuntimeError, match="pip install -U"):
             require_pmemory_version()
 
-        p_memory.__version__ = "0.4.0"
+        p_memory.__version__ = "0.4.3"
         require_pmemory_version()
 
-        # 按数值比较而不是字符串：0.10.0 必须大于 0.4.0
+        # 0.4.2 没有 embeddings.vectors，睡眠分批会退回顺序分批，启动就该拦住
+        p_memory.__version__ = "0.4.2"
+        with pytest.raises(RuntimeError, match="版本过低"):
+            require_pmemory_version()
+
+        # 按数值比较而不是字符串：0.10.0 必须大于 0.4.3
         p_memory.__version__ = "0.10.0"
         require_pmemory_version()
 
         # post-release 与 v 前缀不能被当成预发布误杀
-        for accepted in ("0.4.0.post1", "v0.4.0", "0.4.0+local"):
+        for accepted in ("0.4.3.post1", "v0.4.3", "0.4.3+local"):
             p_memory.__version__ = accepted
             require_pmemory_version()
 
         # 预发布必须挡在门外：它还不带共享句柄
-        for rejected in ("0.4.0rc1", "0.4.0b2", "0.4.0.dev1"):
+        for rejected in ("0.4.3rc1", "0.4.3b2", "0.4.3.dev1"):
             p_memory.__version__ = rejected
             with pytest.raises(RuntimeError, match="版本过低"):
                 require_pmemory_version()

@@ -81,6 +81,13 @@ class MemoryStore:
     def space(self) -> str | None:
         return self._store.space_id
 
+    def vectors(self, ids: list[int]) -> list[dict]:
+        """按记录 id 读回已存的向量；没有向量（或空间未登记）时不返回。"""
+        space = self.space
+        if not space:
+            return []
+        return self._store.kb.embeddings.vectors(space, ids)
+
     @property
     def scopes(self) -> list[str]:
         return self._store.scopes

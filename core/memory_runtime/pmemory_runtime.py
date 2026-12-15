@@ -291,6 +291,25 @@ class PMemoryMemoryRuntime(MemoryRuntime):
         records = [record for record in self._decay_candidates if not (record.get("state") or {}).get("pinned", False)]
         return [to_base_memory(record) for record in records]
 
+    async def get_vectors(self, memory_ids: list[str]) -> dict[str, list[float]]:
+        """按记忆 id 读回已存的向量；没有向量或 id 不可用的不返回。"""
+        pairs: list[tuple[str, int]] = []
+        for memory_id in memory_ids or []:
+            text = str(memory_id or "")
+            try:
+                pairs.append((text, int(text)))
+            except (TypeError, ValueError):
+                continue
+        if not pairs:
+            return {}
+        try:
+            rows = await asyncio.to_thread(self._store.vectors, [number for _, number in pairs])
+        except Exception:
+            logger.warning("[睡眠] 读取候选向量失败，按顺序分批", exc_info=True)
+            return {}
+        by_number = {int(row["id"]): row["vector"] for row in rows}
+        return {text: by_number[number] for text, number in pairs if number in by_number}
+
     async def apply_retirement_decisions(
         self,
         delete_ids: list[str],

@@ -37,7 +37,8 @@ SCOPES_FILE = "scopes.json"
 # 插件依赖 p-memory 的最低版本。
 # 0.4.0 起同一路径在进程内共享句柄并按引用计数关闭；更早的版本第二次打开会
 # 直接撞 native 目录锁，插件重载后记忆功能整轮失效，且只在日志里留一行。
-REQUIRED_PMEMORY_VERSION = "0.4.0"
+# 0.4.3 起提供 embeddings.vectors，睡眠分批要按向量聚类；缺了只能退回顺序分批。
+REQUIRED_PMEMORY_VERSION = "0.4.3"
 
 
 def _version_tuple(text: str) -> tuple:
